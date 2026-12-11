@@ -264,3 +264,16 @@ def test_red_label_is_not_mistaken_for_blue():
 
 def test_missing_label_is_not_success():
     assert not cr._browser_reaches_agent(_LabelDriver(None), timeout=0.3)
+
+
+def test_raw_agent_reply_is_kept_byte_for_byte(monkeypatch):
+    # The page puts the agent's reply into pseq untouched; the relay must too.
+    class _Resp:
+        def __init__(self, body): self.body = body
+        def read(self): return self.body
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    monkeypatch.setattr(cr.urllib.request, "urlopen",
+                        lambda req, timeout=None: _Resp(b"202511071035220482913C\r\n"))
+    assert cr._cert_agent_get("/GETCERTKEY", raw=True) == "202511071035220482913C\r\n"
+    assert cr._cert_agent_get("/GETCERTKEY") == "202511071035220482913C"

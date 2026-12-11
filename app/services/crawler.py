@@ -210,8 +210,12 @@ CERT_AGENT_TIMEOUT = 4
 CERT_AGENT_NO_KEY = "NOFOUND"   # the agent's reply on a PC never registered
 
 
-def _cert_agent_get(path: str) -> str | None:
-    """Ask the local cert agent. None means nothing answered."""
+def _cert_agent_get(path: str, raw: bool = False) -> str | None:
+    """Ask the local cert agent. None means nothing answered.
+
+    `raw` keeps the reply byte-for-byte: what the page would have put into
+    pseq. Trimmed is fine for comparisons, not for handing the key on.
+    """
     try:
         req = urllib.request.Request(
             f"{CERT_AGENT_BASE}{path}",
@@ -219,7 +223,8 @@ def _cert_agent_get(path: str) -> str | None:
                      "Referer": THEBELL_BASE + "/"},
         )
         with urllib.request.urlopen(req, timeout=CERT_AGENT_TIMEOUT) as resp:
-            return resp.read().decode("utf-8", "replace").strip()
+            body = resp.read().decode("utf-8", "replace")
+            return body if raw else body.strip()
     except Exception as e:
         logger.debug(f"[보안프로그램] {path} 실패 | {type(e).__name__}: {str(e)[:120]}")
         return None
@@ -849,7 +854,8 @@ def _auto_login_sync(driver, on_progress: callable | None = None) -> bool:
                  f"({CERT_AGENT_BASE} 응답 없음). 설치했다면 Windows 서비스 "
                  f"'{CERT_AGENT_SERVICE}'가 실행 중인지 확인해 주세요.")
             return False
-        key = cert_agent_key()
+        raw_key = _cert_agent_get("/GETCERTKEY", raw=True)
+        key = (raw_key or "").strip()
         if not key:
             tell("⚠ 보안프로그램이 기기 인증키를 돌려주지 않았습니다. 브라우저에서 직접 로그인해 주세요.")
             return False
@@ -862,7 +868,9 @@ def _auto_login_sync(driver, on_progress: callable | None = None) -> bool:
             return False
         logger.info(f"{stage} 브라우저가 보안프로그램에 닿지 않음 — 보안프로그램 응답을 대신 전달 "
                     f"(인증키 {len(key)}자)")
-        replies = {"/INSTALL": "INSTALLED", "/GETCERTKEY": key}
+        # Relay the reply untouched — exactly what the page itself would have
+        # received and put into pseq.
+        replies = {"/INSTALL": "INSTALLED", "/GETCERTKEY": raw_key}
 
     started, alert_text = _run_site_login(driver, user_id, password, replies)
     if alert_text:
