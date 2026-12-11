@@ -20,6 +20,7 @@ from selenium.common.exceptions import (
     TimeoutException,
     NoSuchElementException,
     ElementNotInteractableException,
+    UnexpectedAlertPresentException,
 )
 
 from app.config import settings
@@ -179,89 +180,168 @@ _LOGIN_URLS = [
 
 
 
-# --- thebell security launcher (thebellCertSetup.exe) -----------------------
-# The login page certifies the machine by talking to a local service the
-# launcher runs, and only then submits:
+# --- thebell's PC binding ----------------------------------------------------
+# Worked out from thebell's login page, its legacy login script and a
+# disassembly of the agent's request handler:
 #
-#   GET http://127.0.0.1:9999/INSTALL      -> "INSTALLED"
-#   GET http://127.0.0.1:9999/GETCERTKEY   -> device key
-#   login_form.pseq = key; action = LoginProc.asp; submit()
+#   * thebellCertSetup.exe installs the Windows service "thebellCertification"
+#     (auto-start, LocalSystem) — thebellCert.exe, an HTTP server on port 9999:
+#       /INSTALL     -> "INSTALLED"
+#       /GETCERTKEY  -> the file ejqpffhrmdls.tbl beside the exe, or "NOFOUND"
+#       /SETCERTKEY  -> mints a key (YYYYMMDDhhnnss + 7 random digits + "C"),
+#                       saves it, returns it. No public page calls it;
+#                       presumably a page served after login does.
+#   * That key *is* the PC: a random token in a file, not a hardware
+#     fingerprint. thebell's server keeps each account's registered keys
+#     ("PC 초기화" by phone, 02-724-4104); the legacy 2013 login script's
+#     messages put the limit at 1 PC for Basic members, 2 otherwise.
+#   * The login page: DtaLoginCheck.asp(id) answers "01" (exempt account:
+#     LoginProcEx.asp, empty pseq), "02" (GET /INSTALL then /GETCERTKEY from
+#     the browser, pseq = key, submit LoginProc.asp) or "03" (unknown id).
+#     If the browser's /INSTALL request fails, the page opens its "로그인에
+#     문제가 발생했습니다" dialog — before thebell's server sees anything.
 #
-# In a browser those two GETs are public -> loopback requests, so Edge gates
-# them behind the Local Network Access permission — the 차단/허용 bar that no
-# automation can click. We make the same two calls from Python instead, where
-# no such gate exists, and hand the key to the form. Same flow the page runs,
-# minus the permission problem.
-LAUNCHER_BASE = "http://127.0.0.1:9999"
-LAUNCHER_TIMEOUT = 4
+# "thebell Launcher" (thebellLoginSetup.exe) is a different, older product;
+# it is not what the login page talks to.
+CERT_AGENT_BASE = "http://127.0.0.1:9999"
+CERT_AGENT_SERVICE = "thebellCertification"
+CERT_AGENT_INSTALLER = "thebellCertSetup.exe"
+CERT_AGENT_TIMEOUT = 4
+CERT_AGENT_NO_KEY = "NOFOUND"   # the agent's reply on a PC never registered
 
 
-def _launcher_get(path: str) -> str | None:
-    """Call the local launcher. None means it isn't running."""
+def _cert_agent_get(path: str) -> str | None:
+    """Ask the local cert agent. None means nothing answered."""
     try:
         req = urllib.request.Request(
-            f"{LAUNCHER_BASE}{path}",
+            f"{CERT_AGENT_BASE}{path}",
             headers={"User-Agent": _UA, "Origin": THEBELL_BASE,
                      "Referer": THEBELL_BASE + "/"},
         )
-        with urllib.request.urlopen(req, timeout=LAUNCHER_TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=CERT_AGENT_TIMEOUT) as resp:
             return resp.read().decode("utf-8", "replace").strip()
     except Exception as e:
-        logger.debug(f"[런처] {path} 실패 | {type(e).__name__}: {str(e)[:120]}")
+        logger.debug(f"[보안프로그램] {path} 실패 | {type(e).__name__}: {str(e)[:120]}")
         return None
 
 
-def launcher_installed() -> bool:
-    """True when thebell's security program is installed and running."""
-    return _launcher_get("/INSTALL") == "INSTALLED"
+def cert_agent_running() -> bool:
+    """True when the security program's service answers on this PC."""
+    return _cert_agent_get("/INSTALL") == "INSTALLED"
 
 
-def launcher_cert_key() -> str | None:
-    """The machine's certificate key, or None if the launcher isn't up."""
-    key = (_launcher_get("/GETCERTKEY") or "").strip()
+def cert_agent_key() -> str | None:
+    """This PC's key as the agent reports it ("NOFOUND" if never registered),
+    or None if the agent didn't answer."""
+    key = (_cert_agent_get("/GETCERTKEY") or "").strip()
     return key or None
 
 
-def _submit_login_with_cert(driver, user_id: str, password: str, cert_key: str) -> bool:
-    """Fill #login_form, attach the cert key, and submit — as the page does.
+# The page probes the agent on load from the browser: its label starts as
+# "※ 보안프로그램이 미설치되어 있습니다." (red) and becomes "※ 보안프로그램이
+# 설치되어 있습니다." (blue) only if that browser request succeeded. Note the
+# red text contains the blue text as a substring, hence the 미설치 check.
+_AGENT_LABEL_JS = (
+    "var e = document.querySelector('#login_form .CERTTEXT');"
+    "return e ? e.textContent : null;"
+)
 
-    Mirrors thebell's own checkLogin(): set pseq, point the form at
-    LoginProc.asp, submit. Returns False if the page isn't the login form.
-    """
-    script = """
-    var id = arguments[0], pw = arguments[1], key = arguments[2];
-    var form = document.querySelector("form[name='login_form'], form#login_form");
-    if (!form) return 'no-form';
-    var f = function (n) { return form.querySelector("input[name='" + n + "']"); };
-    if (!f('id') || !f('pw')) return 'no-fields';
-    f('id').value = id;
-    f('pw').value = pw;
-    if (f('pseq')) f('pseq').value = key;
-    form.setAttribute('action', 'LoginProc.asp');
-    form.submit();
-    return 'ok';
-    """
+
+def _browser_reaches_agent(driver, timeout: float = 4.0) -> bool:
+    """Did this browser's own request to the agent succeed?"""
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            label = driver.execute_script(_AGENT_LABEL_JS) or ""
+        except Exception:
+            label = ""
+        if "설치되어 있습니다" in label and "미설치" not in label:
+            return True
+        time.sleep(0.25)
+    return False
+
+
+# Runs thebell's own CheckLoginException(): DtaLoginCheck.asp, the 01/02/03
+# branching, the id cookie, the form action — all the site's code. When
+# `replies` is given, only the page's requests to the agent are answered with
+# those strings (what the agent itself returned to us) instead of going out
+# through a browser that can't reach it. Nothing else is touched.
+_SITE_LOGIN_JS = r"""
+var id = arguments[0], pw = arguments[1], replies = arguments[2];
+var form = document.querySelector("form[name='login_form']");
+if (!form || !window.jQuery || typeof window.CheckLoginException !== 'function')
+  return 'no-login-page';
+form.querySelector("input[name='id']").value = id;
+form.querySelector("input[name='pw']").value = pw;
+if (replies) {
+  var AGENT = 'http://127.0.0.1:9999', real = jQuery.ajax;
+  jQuery.ajax = function (opts) {
+    var url = (opts && typeof opts === 'object') ? (opts.url || '') : String(opts || '');
+    if (url.indexOf(AGENT) !== 0) return real.apply(this, arguments);
+    var body = replies[url.slice(AGENT.length)];
+    setTimeout(function () {
+      if (typeof body === 'string') { if (opts.success) opts.success(body, 'success'); }
+      else if (opts.error) { opts.error({status: 0, responseText: ''}, 'error', ''); }
+    }, 0);
+  };
+}
+window.CheckLoginException();
+return 'ok';
+"""
+
+
+def _take_alert(driver) -> str | None:
+    """Read and close a pending alert(). thebell reports most login failures
+    this way ("아이디를 정확히…", "PC지정은 2대까지만…"), and an unread alert
+    otherwise vanishes into a WebDriver exception."""
     try:
-        result = driver.execute_script(script, user_id, password, cert_key)
+        alert = driver.switch_to.alert
+        text = (alert.text or "").strip()
+        alert.accept()
+        return text or None
+    except Exception:
+        return None
+
+
+def _run_site_login(
+    driver, user_id: str, password: str, replies: dict | None = None,
+) -> tuple[bool, str | None]:
+    """Start thebell's own login. Returns (started, alert_text)."""
+    try:
+        result = driver.execute_script(_SITE_LOGIN_JS, user_id, password, replies)
+    except UnexpectedAlertPresentException as e:
+        # CheckLoginException() alerted synchronously (e.g. unknown id).
+        return True, (getattr(e, "alert_text", None) or _take_alert(driver))
     except Exception as e:
-        logger.warning(f"[로그인:인증키] 폼 제출 중 오류 | {type(e).__name__}: {str(e)[:150]}")
-        return False
-    if result != "ok":
-        logger.info(f"[로그인:인증키] 폼을 찾지 못함 | result={result}")
-        return False
-    logger.info("[로그인:인증키] 인증키를 넣어 로그인 폼 제출")
-    return True
+        alert = _take_alert(driver)
+        if alert:
+            return True, alert
+        logger.warning(f"[로그인] 사이트 로그인 실행 실패 | {type(e).__name__}: {str(e)[:150]}")
+        return False, None
+    # An alert raised inside the script doesn't always surface as an exception:
+    # Edge's driver can return null with the dialog still open. Check first —
+    # anything else we send would dismiss it and lose the message.
+    alert = _take_alert(driver)
+    if result != "ok" and not alert:
+        logger.info(f"[로그인] 더벨 로그인 함수를 찾지 못함 | result={result}")
+        return False, None
+    return True, alert
 
 
-# --- Device authorisation ---------------------------------------------------
-# thebell identifies the machine by raising a browser permission prompt — the
-# 차단/허용 bar under the address bar. That prompt is browser chrome, so nothing
-# here can see or click it; it is pre-answered at driver creation instead
-# (browser.grant_thebell_permissions). What remains below covers the rest of
-# the flow: an in-page confirmation, a popup window, and the rule that we never
-# navigate while the user may be answering something. The old flow loaded the
-# main page immediately after submitting the form, throwing any such prompt
-# away before it could be answered and then reporting a login failure.
+# Alerts that end the attempt: wrong id/password, the account's PC limit
+# ("PC지정은 2대까지만", "다른PC에서 접속" — fixed by calling 02-724-4104),
+# or an unpaid subscription. Waiting won't change any of them.
+_FINAL_ALERT_WORDS = ("아이디", "패스워드", "비밀번호", "일치",
+                      "PC지정", "다른PC", "다른 PC", "PC등록", "결제")
+
+
+# --- Waiting out the login ----------------------------------------------------
+# The browser's 차단/허용 bar for reaching the agent is browser chrome — nothing
+# here can see or click it — so it is pre-answered at driver creation
+# (browser.grant_thebell_permissions). What remains below covers in-page
+# confirmations, popup windows, alerts, and the rule that we never navigate
+# while the user may be answering something: an earlier version loaded the
+# main page right after submitting, discarding whatever was on screen.
 
 _DEVICE_PROMPT_WORDS = (
     "기기", "단말", "디바이스", "device",
@@ -293,16 +373,17 @@ def _login_blocked_notice(driver) -> str | None:
     if not any(m in text for m in _LOGIN_BLOCKED_MARKERS):
         return None
 
-    # We can tell the two apart: ask the launcher directly.
-    if launcher_installed():
+    # The dialog means the *browser's* request to the agent failed. Asking the
+    # agent directly tells us which side is at fault.
+    if cert_agent_running():
         return (
-            "⚠ 더벨이 로그인을 막았습니다. 보안프로그램은 실행 중이니 "
-            "브라우저 권한 문제입니다. [확인]을 누르고 다시 시도해 주세요."
+            "⚠ 브라우저가 더벨 보안프로그램에 접근하지 못했습니다 (로컬 네트워크 권한). "
+            "보안프로그램 자체는 실행 중입니다. [확인]을 누르고 다시 시도해 주세요."
         )
     return (
-        "⚠ 더벨 보안프로그램(thebell launcher)이 실행되고 있지 않습니다. "
-        f"{LAUNCHER_BASE} 에 응답이 없습니다. thebellCertSetup.exe 를 "
-        "설치·실행한 뒤 [확인]을 누르고 다시 시도해 주세요."
+        f"⚠ 더벨 보안프로그램({CERT_AGENT_INSTALLER})이 실행되고 있지 않습니다 "
+        f"({CERT_AGENT_BASE} 응답 없음). 설치했다면 Windows 서비스 "
+        f"'{CERT_AGENT_SERVICE}'가 실행 중인지 확인한 뒤 다시 시도해 주세요."
     )
 
 
@@ -399,6 +480,16 @@ def _wait_for_login(
     seen_permission_asks: set[str] = set()
 
     while time.time() - t0 < timeout:
+        # First, before any other command: a pending alert is dismissed by
+        # whichever WebDriver call comes next, and its message lost with it.
+        alert_text = _take_alert(driver)
+        if alert_text:
+            logger.warning(f"{stage} 더벨 알림: {alert_text}")
+            if on_progress:
+                on_progress(f"⚠ 더벨: {alert_text}")
+            if any(w in alert_text for w in _FINAL_ALERT_WORDS):
+                return False
+
         _ensure_live_window(driver)
         checks += 1
 
@@ -738,33 +829,50 @@ def _auto_login_sync(driver, on_progress: callable | None = None) -> bool:
         logger.info(f"{stage} 자격증명 미설정 — 수동 로그인으로 전환")
         return False
 
+    def tell(msg: str) -> None:
+        logger.warning(f"{stage} {msg}")
+        if on_progress:
+            on_progress(msg)
+
     logger.info(f"{stage} 시작 | user_id={user_id[:3]}***")
     _load_login_page(driver)
-    time.sleep(1)
 
-    # Preferred path: get the device certificate from the local launcher
-    # ourselves, so the browser never has to make the loopback request that
-    # its Local Network Access prompt would block.
-    form_submitted = False
-    if launcher_installed():
-        cert_key = launcher_cert_key()
-        if cert_key:
-            logger.info(f"{stage} 보안프로그램 확인됨 | 인증키 {len(cert_key)}자 확보")
-            form_submitted = _submit_login_with_cert(driver, user_id, password, cert_key)
-        else:
-            logger.warning(f"{stage} 보안프로그램은 떠 있으나 인증키를 받지 못함")
+    # Which way can the device check go? The page has already asked the agent
+    # from this browser; its label says whether that worked.
+    replies = None
+    if _browser_reaches_agent(driver):
+        logger.info(f"{stage} 브라우저 → 보안프로그램 연결 확인 — 더벨 로그인 그대로 진행")
     else:
-        logger.warning(f"{stage} 보안프로그램(thebell launcher) 미실행 — {LAUNCHER_BASE} 응답 없음")
-        if on_progress:
-            on_progress(
-                "⚠ 더벨 보안프로그램(thebell launcher)이 실행되고 있지 않습니다. "
-                "thebellCertSetup.exe 를 설치·실행한 뒤 다시 시도해 주세요."
-            )
+        # The browser couldn't. Find out whether the agent is there at all.
+        if not cert_agent_running():
+            tell(f"⚠ 더벨 보안프로그램({CERT_AGENT_INSTALLER})이 실행되고 있지 않습니다 "
+                 f"({CERT_AGENT_BASE} 응답 없음). 설치했다면 Windows 서비스 "
+                 f"'{CERT_AGENT_SERVICE}'가 실행 중인지 확인해 주세요.")
+            return False
+        key = cert_agent_key()
+        if not key:
+            tell("⚠ 보안프로그램이 기기 인증키를 돌려주지 않았습니다. 브라우저에서 직접 로그인해 주세요.")
+            return False
+        if key == CERT_AGENT_NO_KEY:
+            # First login on this PC registers it, and that step needs a browser
+            # that can reach the agent itself. Pushing an unregistered PC
+            # through here could use up one of the account's 1–2 PC slots.
+            tell("⚠ 이 PC는 아직 더벨에 등록되지 않았습니다. 평소 쓰는 Edge에서 더벨에 "
+                 "한 번 로그인해 주세요 (권한 창이 뜨면 [허용]). 그 뒤로는 자동으로 됩니다.")
+            return False
+        logger.info(f"{stage} 브라우저가 보안프로그램에 닿지 않음 — 보안프로그램 응답을 대신 전달 "
+                    f"(인증키 {len(key)}자)")
+        replies = {"/INSTALL": "INSTALLED", "/GETCERTKEY": key}
 
-    # Fall back to driving the page's own login button.
-    if not form_submitted:
-        form_submitted = _find_login_form_and_fill(driver, user_id, password)
-    if not form_submitted:
+    started, alert_text = _run_site_login(driver, user_id, password, replies)
+    if alert_text:
+        tell(f"⚠ 더벨: {alert_text}")
+        if any(w in alert_text for w in _FINAL_ALERT_WORDS):
+            return False
+    if not started:
+        # The page no longer has thebell's login function: drive its button.
+        started = _find_login_form_and_fill(driver, user_id, password)
+    if not started:
         logger.warning(f"{stage} 폼 제출 실패 — 수동 로그인으로 전환 | elapsed={time.time()-t0:.1f}s")
         return False
 

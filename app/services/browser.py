@@ -26,32 +26,57 @@ Object.defineProperty(navigator, 'languages', {get: () => ['ko-KR', 'ko', 'en-US
 Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
 """
 
-# thebell's security program (thebellCertSetup.exe) runs a service on the
-# machine, and the site talks to it to certify the device. Reaching a local
-# address from a public page needs the browser's Local Network Access
-# permission, which is the 차단/허용 bar that drops under the address bar:
+# thebell certifies the PC through a local agent: thebellCertSetup.exe installs
+# the Windows service "thebellCertification", an HTTP server on port 9999. The
+# login page calls it *from the browser*:
 #
-#   www.thebell.co.kr이(가) 하려고 합니다.
-#   로컬 네트워크의 모든 장치를 찾아서 연결합니다.   [차단] [허용]
+#   GET http://127.0.0.1:9999/INSTALL     -> "INSTALLED"
+#   GET http://127.0.0.1:9999/GETCERTKEY  -> device key, or "NOFOUND"
 #
-# That bar is browser chrome, not page content — Selenium can neither see nor
-# click it — and while it goes unanswered the login fails with thebell's own
-# "로그인에 문제가 발생했습니다 / 권한설정 문제" dialog. So the permission is
-# granted before the page can ask.
+# A public page reaching 127.0.0.1 is gated by Chromium's Local Network Access
+# rules — the 차단/허용 bar under the address bar, which no automation can
+# click. When that request fails, thebell shows its "로그인에 문제가
+# 발생했습니다" dialog: the dialog is the error branch of that very request,
+# not a verdict from thebell's server.
+#
+# Loopback (127.0.0.1) has its own permission: `loopbackNetwork` in CDP,
+# `loopback_network` in prefs — separate from `localNetwork` (private IPs).
+# Verified on Edge 159 by whether the request goes through, which is the only
+# honest test: the permission *state* reads "granted" for the wrong name too.
+#
+# Two traps, both of which an earlier version of this code fell into:
+#  1. Browser.grantPermissions REJECTS every permission it doesn't list for
+#     the origin. Granting only `localNetworkAccess` turned loopback from
+#     "prompt" into "denied", so the user could not even press 허용.
+#  2. An unknown name fails the whole call, and the names differ between
+#     browser versions — so each is probed on its own and the accepted set is
+#     granted together in one final call.
 THEBELL_ORIGINS = (
     "https://www.thebell.co.kr",
     "https://thebell.co.kr",
 )
 
-# `localNetworkAccess` is the permission behind that bar (verified against
-# Edge: without it navigator.permissions reports "prompt", with it "granted",
-# and the grant also overrides a 차단 the user clicked earlier). notifications
-# rides along because it is the other prompt a news site commonly raises and
-# this grant is scoped to thebell's origins only.
-_GRANTED_PERMISSIONS = [
-    "localNetworkAccess",
-    "notifications",
-]
+# All the names a build might use for "this page may reach local addresses".
+# Only `loopbackNetwork` is needed on current builds; the other two cover
+# builds from before the loopback/private split. Scoped to thebell only.
+_LOCAL_ACCESS_PERMISSIONS = ("loopbackNetwork", "localNetwork", "localNetworkAccess")
+
+# Same allowance as a persisted, origin-scoped exception, for the case where a
+# CDP call fails. Deliberately NOT a profile-wide default: with a default, any
+# origin in this profile — including the third-party ad frames on thebell's
+# pages — could reach the agent, and it answers /GETCERTKEY to anyone
+# (Access-Control-Allow-Origin: *). Verified: exception -> other origins stay
+# blocked; profile-wide default -> they get through.
+_ALLOW = {"setting": 1}
+_THEBELL_PATTERNS = {f"{o}:443,*": _ALLOW for o in THEBELL_ORIGINS}
+_LOCAL_ACCESS_PREFS = {
+    "profile.content_settings.exceptions.loopback_network": _THEBELL_PATTERNS,
+    "profile.content_settings.exceptions.local_network_access": _THEBELL_PATTERNS,
+    # An earlier build set this profile-wide default to "allow", and prefs
+    # persist in the profile. Put it back to "ask" (3) so the leftover doesn't
+    # keep letting every site reach the local network.
+    "profile.default_content_setting_values.local_network_access": 3,
+}
 
 # Records what the page actually asked for, so the log can say which permission
 # was in play if the flow ever changes.
@@ -80,29 +105,55 @@ _PERMISSION_PROBE_JS = """
 """
 
 
-def grant_thebell_permissions(driver) -> bool:
-    """Pre-approve thebell's permission prompt for this browser.
+def _grant(driver, origin: str, names: list[str]) -> None:
+    driver.execute_cdp_cmd("Browser.grantPermissions",
+                           {"origin": origin, "permissions": names})
 
-    Returns True if at least one origin was granted. Failure is not fatal —
-    the user can still click 허용 themselves — so this only warns.
+
+def grant_thebell_permissions(driver) -> bool:
+    """Let thebell's pages reach the local cert agent without a prompt.
+
+    Returns True if the loopback-capable grant landed for at least one origin.
+    Failure is not fatal: the origin-scoped prefs still apply, and failing
+    that the user can press 허용 themselves.
     """
-    granted = False
+    granted_names: list[str] = []
+    ok = False
     for origin in THEBELL_ORIGINS:
+        names = list(_LOCAL_ACCESS_PERMISSIONS)
         try:
-            driver.execute_cdp_cmd(
-                "Browser.grantPermissions",
-                {"origin": origin, "permissions": _GRANTED_PERMISSIONS},
-            )
-            granted = True
+            _grant(driver, origin, names)          # the usual case: all known
+            granted_names, ok = names, True
+            continue
+        except Exception:
+            pass
+        # This build rejects one of the names. Find out which it knows, one at
+        # a time (each such call briefly denies the rest — harmless here, no
+        # thebell page is open yet)...
+        accepted = []
+        for name in names:
+            try:
+                _grant(driver, origin, [name])
+                accepted.append(name)
+            except Exception:
+                continue
+        if not accepted:
+            logger.debug(f"권한 사전 허용 불가 | origin={origin} | 알려진 권한 이름 없음")
+            continue
+        # ...then grant them together: each call replaces the last and denies
+        # whatever it omits, so the final call must carry every accepted name.
+        try:
+            _grant(driver, origin, accepted)
+            granted_names, ok = accepted, True
         except Exception as e:
             logger.debug(f"권한 사전 허용 실패 | origin={origin} | {type(e).__name__}: {e}")
-    if granted:
-        logger.info(f"더벨 권한 사전 허용 완료 | {', '.join(_GRANTED_PERMISSIONS)}")
+    if ok:
+        logger.info(f"더벨 로컬 접근 권한 사전 허용 | {', '.join(granted_names)}")
     else:
         logger.warning(
-            "권한 사전 허용에 실패했습니다 — 브라우저에 차단/허용 창이 뜨면 [허용]을 눌러 주세요."
+            "로컬 접근 권한을 미리 허용하지 못했습니다 — 브라우저에 차단/허용 창이 뜨면 [허용]을 눌러 주세요."
         )
-    return granted
+    return ok
 
 
 def permission_requests(driver) -> list[str]:
@@ -162,16 +213,8 @@ class BrowserManager:
         self._experimental = {
             "excludeSwitches": ["enable-automation"],
             "useAutomationExtension": False,
-            # Fallback for the CDP grant below, verified to work on its own.
-            # Unlike the CDP grant this is a profile-wide default rather than
-            # per-origin — acceptable because this profile exists only to drive
-            # thebell, and the alternative is a 차단/허용 bar parked in front of
-            # a login that no code can click past. 1 = allow, 2 = block, 0 = ask.
-            # The key is snake_case; the camelCase spelling silently does
-            # nothing (it leaves the permission at "prompt").
-            "prefs": {
-                "profile.default_content_setting_values.local_network_access": 1,
-            },
+            # Origin-scoped fallback for the CDP grant (see _LOCAL_ACCESS_PREFS).
+            "prefs": dict(_LOCAL_ACCESS_PREFS),
         }
 
         # Warm-up WITHOUT the persistent profile. The warm-up only triggers the

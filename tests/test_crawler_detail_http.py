@@ -168,7 +168,7 @@ BLOCKED_HTML = (
 
 
 def test_blocked_dialog_is_recognised(monkeypatch):
-    monkeypatch.setattr(cr, "launcher_installed", lambda: False)
+    monkeypatch.setattr(cr, "cert_agent_running", lambda: False)
     assert cr._login_blocked_notice(_Driver({"w": BLOCKED_HTML}, "w")) is not None
 
 
@@ -180,51 +180,87 @@ def test_blocked_dialog_survives_a_dead_window():
     assert cr._login_blocked_notice(_Driver({}, "gone")) is None
 
 
-# --- thebell security launcher (thebellCertSetup.exe) ----------------------
+# --- the security program's agent (thebellCertSetup.exe) --------------------
 #
-# The login page certifies the machine against a local service:
-#   GET http://127.0.0.1:9999/INSTALL     -> "INSTALLED"
-#   GET http://127.0.0.1:9999/GETCERTKEY  -> device key
-# In the browser those are public -> loopback requests, gated behind the Local
-# Network Access prompt that automation cannot click. We make them from Python.
+# Service "thebellCertification", HTTP on 127.0.0.1:9999 (decoded from the
+# agent's request handler):
+#   /INSTALL     -> "INSTALLED"
+#   /GETCERTKEY  -> the stored key, or "NOFOUND" on a PC never registered
 
-def test_launcher_installed_only_on_the_exact_reply(monkeypatch):
-    monkeypatch.setattr(cr, "_launcher_get", lambda p: "INSTALLED")
-    assert cr.launcher_installed() is True
+def test_agent_running_only_on_the_exact_reply(monkeypatch):
+    monkeypatch.setattr(cr, "_cert_agent_get", lambda p: "INSTALLED")
+    assert cr.cert_agent_running() is True
 
-    monkeypatch.setattr(cr, "_launcher_get", lambda p: "NOTINSTALLED")
-    assert cr.launcher_installed() is False
-
-
-def test_launcher_absent_is_false_not_an_error(monkeypatch):
-    monkeypatch.setattr(cr, "_launcher_get", lambda p: None)
-    assert cr.launcher_installed() is False
-    assert cr.launcher_cert_key() is None
+    monkeypatch.setattr(cr, "_cert_agent_get", lambda p: "NOTINSTALLED")
+    assert cr.cert_agent_running() is False
 
 
-def test_cert_key_is_read_from_the_launcher(monkeypatch):
-    monkeypatch.setattr(cr, "_launcher_get",
+def test_agent_absent_is_false_not_an_error(monkeypatch):
+    monkeypatch.setattr(cr, "_cert_agent_get", lambda p: None)
+    assert cr.cert_agent_running() is False
+    assert cr.cert_agent_key() is None
+
+
+def test_cert_key_is_read_from_the_agent(monkeypatch):
+    monkeypatch.setattr(cr, "_cert_agent_get",
                         lambda p: "KEY-123" if p == "/GETCERTKEY" else "INSTALLED")
-    assert cr.launcher_cert_key() == "KEY-123"
+    assert cr.cert_agent_key() == "KEY-123"
+
+
+def test_unregistered_pc_is_reported_as_such(monkeypatch):
+    # The agent says NOFOUND rather than failing; callers must see that.
+    monkeypatch.setattr(cr, "_cert_agent_get", lambda p: "NOFOUND")
+    assert cr.cert_agent_key() == cr.CERT_AGENT_NO_KEY
 
 
 def test_blank_cert_key_counts_as_missing(monkeypatch):
-    monkeypatch.setattr(cr, "_launcher_get", lambda p: "   ")
-    assert cr.launcher_cert_key() is None
+    monkeypatch.setattr(cr, "_cert_agent_get", lambda p: "   ")
+    assert cr.cert_agent_key() is None
 
 
-def test_launcher_endpoints_match_thebells_own_javascript():
-    # Read straight off the login page: LoginCheck()/checkLogin() call these.
-    assert cr.LAUNCHER_BASE == "http://127.0.0.1:9999"
+def test_agent_endpoint_matches_thebells_own_javascript():
+    # Read straight off the login page: checkLogin() calls these.
+    assert cr.CERT_AGENT_BASE == "http://127.0.0.1:9999"
 
 
-def test_blocked_dialog_blames_the_launcher_when_it_is_down(monkeypatch):
-    monkeypatch.setattr(cr, "launcher_installed", lambda: False)
+def test_blocked_dialog_blames_the_agent_when_it_is_down(monkeypatch):
+    monkeypatch.setattr(cr, "cert_agent_running", lambda: False)
     notice = cr._login_blocked_notice(_Driver({"w": BLOCKED_HTML}, "w"))
     assert "thebellCertSetup.exe" in notice
+    assert "thebellCertification" in notice     # the service to look for
 
 
-def test_blocked_dialog_blames_permissions_when_launcher_is_up(monkeypatch):
-    monkeypatch.setattr(cr, "launcher_installed", lambda: True)
+def test_blocked_dialog_blames_the_browser_when_agent_is_up(monkeypatch):
+    monkeypatch.setattr(cr, "cert_agent_running", lambda: True)
     notice = cr._login_blocked_notice(_Driver({"w": BLOCKED_HTML}, "w"))
-    assert "보안프로그램은 실행 중" in notice
+    assert "보안프로그램 자체는 실행 중" in notice
+
+
+def test_messages_never_name_the_wrong_product():
+    # "thebell Launcher" (thebellLoginSetup.exe) is a different program; naming
+    # it would send the user to install the wrong thing.
+    import inspect
+    assert "launcher" not in inspect.getsource(cr._login_blocked_notice).lower()
+    assert "launcher" not in inspect.getsource(cr._auto_login_sync).lower()
+
+
+# --- reading the page's own agent probe -------------------------------------
+
+class _LabelDriver:
+    def __init__(self, label):
+        self.label = label
+    def execute_script(self, *_a, **_k):
+        return self.label
+
+
+def test_blue_label_means_the_browser_reached_the_agent():
+    assert cr._browser_reaches_agent(_LabelDriver("※ 보안프로그램이 설치되어 있습니다."), timeout=0.3)
+
+
+def test_red_label_is_not_mistaken_for_blue():
+    # "미설치되어 있습니다" contains "설치되어 있습니다" as a substring.
+    assert not cr._browser_reaches_agent(_LabelDriver("※ 보안프로그램이 미설치되어 있습니다."), timeout=0.3)
+
+
+def test_missing_label_is_not_success():
+    assert not cr._browser_reaches_agent(_LabelDriver(None), timeout=0.3)
