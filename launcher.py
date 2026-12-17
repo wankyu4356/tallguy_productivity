@@ -1,7 +1,8 @@
 """Entry point for the packaged 더벨 News Clipper executable.
 
 Double-clicking the .exe starts a local web server, picks a port that is
-actually free, and opens the browser on it. Everything the app writes (.env,
+actually free, and opens the browser on it. With --auto (and the other flags in
+app/auto/cli.py) it runs the unattended clipping instead, with no web server. Everything the app writes (.env,
 output/, browser_profile/) lands next to the executable.
 """
 from __future__ import annotations
@@ -48,6 +49,23 @@ def _pause_on_exit(message: str = "") -> None:
 
 
 def main() -> int:
+    # Unattended commands (--auto, --auto-check, …) never start the web server.
+    argv = sys.argv[1:]
+    if any(a.startswith("--") for a in argv):
+        try:
+            from app.auto import cli
+        except Exception:
+            traceback.print_exc()
+            return 1
+        if cli.wants_cli(argv) or "--help" in argv or "-h" in argv:
+            try:
+                return cli.main(argv)
+            except SystemExit as e:
+                return int(e.code or 0)
+            except Exception:
+                traceback.print_exc()
+                return 1
+
     print(BANNER)
 
     # Resolve the port before importing the app: Settings reads PORT at import

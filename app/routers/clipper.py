@@ -61,6 +61,12 @@ class SelectRequest(BaseModel):
     article_ids: list[str]
 
 
+def _session_dir(session) -> Path:
+    """Where this session's files go. A run handed over by the unattended
+    runner keeps writing to its archive folder, which is never auto-deleted."""
+    return Path(session.output_dir) if session.output_dir else settings.OUTPUT_DIR / session.session_id
+
+
 _usage: dict = {}   # session_id -> UsageTracker
 
 
@@ -358,7 +364,7 @@ async def _generate_task(session_id: str):
         logger.info(f"{task_stage} 시작 | session={session_id[:8]} | selected={len(session.selected_ids)}개")
 
         # Prepare output directory
-        session_dir = settings.OUTPUT_DIR / session_id
+        session_dir = _session_dir(session)
         session_dir.mkdir(parents=True, exist_ok=True)
         pdfs_dir = session_dir / "individual"
         pdfs_dir.mkdir(exist_ok=True)
@@ -411,11 +417,19 @@ async def _generate_task(session_id: str):
             _set_progress(session, "fetch", "기사 본문 수집 중",
                           current=current, total=total, detail=title)
 
+        from app.services.crawler import relogin_sync
+        fetch_report: dict = {}
         t_fetch = _time.time()
         articles_with_content = await fetch_articles(
-            ctx, selected, pdfs_dir, on_progress, on_step=on_step)
+            ctx, selected, pdfs_dir, on_progress, on_step=on_step,
+            relogin=lambda d: relogin_sync(d, on_login_progress), report=fetch_report)
         fetch_elapsed = _time.time() - t_fetch
         session.articles_with_content = articles_with_content
+        if not articles_with_content:
+            session.status = SessionStatus.ERROR
+            session.error = "기사 본문을 하나도 가져오지 못했습니다. 더벨 로그인 상태를 확인해 주세요."
+            on_progress(f"⚠ {session.error}")
+            return
         logger.info(
             f"{task_stage} 기사 수집 완료 | articles={len(articles_with_content)} | elapsed={fetch_elapsed:.1f}s"
         )
@@ -529,9 +543,7 @@ async def _reclassify_task(session_id: str):
 async def _finalize_task(session_id: str):
     """Background task: merge PDFs, generate DOCX, package ZIP (after review)."""
     import time as _time
-    from app.services.pdf_merger import merge_pdfs
-    from app.services.docx_generator import generate_docx
-    from app.services.packager import create_zip
+    from app.services.outputs import build_outputs, date_label
 
     sessions = _get_sessions()
     session = sessions[session_id]
@@ -541,50 +553,35 @@ async def _finalize_task(session_id: str):
 
     try:
         logger.info(f"{task_stage} 시작 | session={session_id[:8]} | articles={len(session.articles_with_content)}개")
-        session_dir = settings.OUTPUT_DIR / session_id
-        classification = session.classification
-        articles_with_content = session.articles_with_content
 
         def on_progress(msg: str):
             session.progress_messages.append(msg)
 
-        date_str = session.date_to.strftime("%Y.%m.%d") if session.date_to else datetime.now().strftime("%Y.%m.%d")
+        def on_step(current: int, label: str):
+            _set_progress(session, "finalize", label, current=current, total=3)
 
-        # Step 3: Merge PDFs
-        _set_progress(session, "finalize", "PDF 합본 중", current=0, total=3)
-        on_progress("Step 3/5: PDF 합본 중...")
-        merged_pdf_path = session_dir / f"(더벨) Daily News Clipping {date_str}.pdf"
-        t_step = _time.time()
-        merged_pdf_path = session_dir / f"(더벨) Daily News Clipping {date_str}.pdf"
-        merge_pdfs(classification, articles_with_content, merged_pdf_path, on_progress)
-        logger.info(f"{task_stage} Step 3 PDF 합본 완료 | elapsed={_time.time()-t_step:.1f}s")
+        outputs = await asyncio.to_thread(
+            build_outputs, _session_dir(session), session.classification,
+            session.articles_with_content, date_label(session.date_to), on_progress, on_step)
 
-        # Step 4: Generate DOCX
-        _set_progress(session, "finalize", "DOCX 목차 생성 중", current=1, total=3)
-        on_progress("Step 4/5: DOCX 목차 생성 중...")
-        docx_path = session_dir / f"(더벨) Daily News Clipping {date_str}.docx"
-        on_progress("Step 4/5: DOCX 목차 생성 ���...")
-        t_step = _time.time()
-        docx_path = session_dir / f"(더벨) Daily News Clipping {date_str}.docx"
-        generate_docx(classification, articles_with_content, docx_path, date_str)
-        logger.info(f"{task_stage} Step 4 DOCX 생성 완료 | elapsed={_time.time()-t_step:.1f}s")
-        on_progress("DOCX 생성 완료!")
+        if session.origin == "auto":
+            # A draft the unattended run held for review: now that a person has
+            # confirmed it, finish what the run would have done.
+            from app.auto.runner import finish_pending
+            result = await asyncio.to_thread(finish_pending, session, outputs)
+            if result["error"]:
+                on_progress(f"⚠ {result['error']}")
+            elif result["delivered_to"]:
+                on_progress(f"전달 폴더에 복사했습니다: {result['delivered_to']}")
 
-        # Step 5: Package ZIP
-        _set_progress(session, "finalize", "ZIP 파일 만드는 중", current=2, total=3)
-        on_progress("Step 5/5: ZIP 파일 생성 중...")
-        zip_path = session_dir / f"(더벨) Daily News Clipping {date_str}.zip"
-        t_step = _time.time()
-        zip_path = session_dir / f"(더벨) Daily News Clipping {date_str}.zip"
-        create_zip(articles_with_content, merged_pdf_path, docx_path, zip_path, date_str)
-        logger.info(f"{task_stage} Step 5 ZIP 패키징 ���료 | elapsed={_time.time()-t_step:.1f}s")
-
-        _set_progress(session, "finalize", "완료", current=3, total=3)
-        session.zip_path = str(zip_path)
+        session.zip_path = str(outputs.zip)
         session.status = SessionStatus.DONE
         total_elapsed = _time.time() - t0
         on_progress(f"모든 작업 완료! (최종화 {total_elapsed:.0f}초)")
-        logger.info(f"{task_stage} 완료 | zip={zip_path} | total_elapsed={total_elapsed:.1f}s")
+        logger.info(f"{task_stage} 완료 | zip={outputs.zip} | total_elapsed={total_elapsed:.1f}s")
+        if session_id in _usage:
+            u = _usage[session_id].summary()
+            logger.info(f"{task_stage} AI 사용량 | {u['total_tokens']:,} 토큰 · 약 ${u['cost_usd_estimate']:.3f}")
 
     except Exception as e:
         total_elapsed = _time.time() - t0

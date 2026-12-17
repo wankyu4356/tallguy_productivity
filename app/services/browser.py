@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 from selenium import webdriver
@@ -179,6 +183,43 @@ def _clean_profile_locks(profile_dir: Path) -> None:
             pass
 
 
+def kill_orphans(profile_dir: Path) -> int:
+    """End Edge/EdgeDriver processes a crashed run left holding `profile_dir`.
+
+    Matches on the profile path in the command line, so the user's own Edge
+    windows (different profile) are never touched. Returns how many were ended.
+    """
+    marker = str(Path(profile_dir).resolve())
+    killed = 0
+    try:
+        if sys.platform == "win32":
+            script = (
+                "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='msedgedriver.exe'\" | "
+                "Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:TB_PROFILE) } | "
+                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $_.ProcessId }"
+            )
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, text=True, timeout=30,
+                env={**os.environ, "TB_PROFILE": marker})
+            killed = len([l for l in out.stdout.split() if l.strip().isdigit()])
+        else:
+            out = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True, timeout=10)
+            for pid in out.stdout.split():
+                if pid.isdigit() and int(pid) != os.getpid():
+                    try:
+                        os.kill(int(pid), 9)
+                        killed += 1
+                    except OSError:
+                        pass
+    except Exception as e:
+        logger.debug(f"남은 브라우저 정리 생략: {e}")
+    if killed:
+        logger.warning(f"이전 실행이 남긴 브라우저 프로세스 {killed}개 정리 | profile={marker}")
+        time.sleep(1.0)
+    return killed
+
+
 class SeleniumContext:
     """Wraps a WebDriver instance."""
 
@@ -194,6 +235,7 @@ class BrowserManager:
         self._base_args: list[str] = []
         self._experimental: dict = {}
         self._started: bool = False
+        self._edge_version: str = ""
 
     async def start(self):
         self._base_args = [
@@ -204,11 +246,6 @@ class BrowserManager:
             "--disable-dev-shm-usage",
             # Anti-bot detection
             "--disable-blink-features=AutomationControlled",
-            (
-                "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
-            ),
         ]
         self._experimental = {
             "excludeSwitches": ["enable-automation"],
@@ -225,6 +262,7 @@ class BrowserManager:
             driver = await asyncio.to_thread(
                 self._create_driver, settings.BROWSER_HEADLESS, False
             )
+            self._edge_version = str(driver.capabilities.get("browserVersion", ""))
             await asyncio.to_thread(driver.quit)
             logger.info("Browser warm-up complete (Edge + EdgeDriver ready)")
         except Exception as e:
@@ -237,21 +275,41 @@ class BrowserManager:
         self._started = False
         logger.info("BrowserManager stopped")
 
-    async def new_context(self, headless: bool | None = None) -> SeleniumContext:
+    async def new_context(self, headless: bool | None = None,
+                          profile_dir: Path | None = None) -> SeleniumContext:
         """Create a new browser context.
 
         Args:
             headless: Override headless setting. None uses config default.
                       False forces visible GUI (for manual/auto login).
+            profile_dir: Persistent profile to use (default: BROWSER_PROFILE_DIR).
+                      Unattended runs pass their own so they never collide with
+                      a window the user has open in the app.
         """
         if not self._started:
             raise RuntimeError("BrowserManager not started. Call start() first.")
         eff_headless = settings.BROWSER_HEADLESS if headless is None else headless
-        driver = await asyncio.to_thread(self._create_driver, eff_headless, True)
+        driver = await asyncio.to_thread(self._create_driver, eff_headless, True, profile_dir)
         driver.set_page_load_timeout(settings.NAVIGATION_TIMEOUT_MS / 1000)
         return SeleniumContext(driver)
 
-    def _create_driver(self, headless: bool, use_profile: bool) -> webdriver.Edge:
+    def _user_agent_arg(self) -> str | None:
+        """A normal Edge User-Agent carrying this machine's real Edge version.
+
+        Only headless needs it (its default UA announces "Headless"). The value
+        used to be hard-coded at Edge 131 for every window, so the UA string
+        and the browser's own version hints drifted further apart with each
+        Edge update — the kind of mismatch bot filters look for.
+        """
+        major = self._edge_version.split(".")[0]
+        if not major.isdigit():
+            return None
+        return ("--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                f"Chrome/{major}.0.0.0 Safari/537.36 Edg/{major}.0.0.0")
+
+    def _create_driver(self, headless: bool, use_profile: bool,
+                       profile_dir: Path | None = None) -> webdriver.Edge:
         opts = Options()
         opts.page_load_strategy = "eager"
         for arg in self._base_args:
@@ -260,12 +318,15 @@ class BrowserManager:
             opts.add_experimental_option(key, val)
         if headless:
             opts.add_argument("--headless=new")
+            ua = self._user_agent_arg()
+            if ua:
+                opts.add_argument(ua)
 
         # Persistent user profile so the user's "허용(Allow)" choice for
         # thebell's security-program launcher survives restarts — clicked once,
         # remembered thereafter. Only real contexts use it (not the warm-up).
         if use_profile:
-            profile_dir = settings.BROWSER_PROFILE_DIR.resolve()
+            profile_dir = (profile_dir or settings.BROWSER_PROFILE_DIR).resolve()
             profile_dir.mkdir(parents=True, exist_ok=True)
             _clean_profile_locks(profile_dir)
             opts.add_argument(f"--user-data-dir={profile_dir}")
@@ -275,6 +336,13 @@ class BrowserManager:
             logger.info(f"Edge persistent profile: {profile_dir}")
 
         driver = webdriver.Edge(options=opts)
+        if not self._edge_version:
+            self._edge_version = str(driver.capabilities.get("browserVersion", ""))
+            if headless and self._user_agent_arg():
+                # First launch on this machine: the version was unknown, so this
+                # window still says "Headless". Start again with the real one.
+                driver.quit()
+                return self._create_driver(headless, use_profile, profile_dir)
 
         # Inject stealth script to hide webdriver fingerprint
         try:

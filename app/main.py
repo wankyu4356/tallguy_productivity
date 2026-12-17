@@ -26,6 +26,27 @@ sessions: dict[str, SessionState] = {}
 browser_manager = BrowserManager()
 
 
+def load_pending_review() -> dict | None:
+    """Bring a draft the unattended run held for review into this app.
+
+    Returns {"session_id", "url", "run_date", "reasons"} for the home page, or
+    None when nothing is waiting."""
+    try:
+        from app.auto import state
+        found = state.load_pending()
+    except Exception as e:
+        logger.debug(f"검수 대기 건 확인 실패: {e}")
+        return None
+    if not found:
+        return None
+    session, meta = found
+    sessions.setdefault(session.session_id, session)
+    page = "review-index" if meta.get("at") == "index" else "review"
+    return {"session_id": session.session_id, "url": f"/{page}/{session.session_id}",
+            "run_date": meta.get("run_date", ""), "reasons": meta.get("reasons", []),
+            "at": meta.get("at", "")}
+
+
 def cleanup_old_sessions():
     """Remove output directories older than CLEANUP_HOURS."""
     if not settings.OUTPUT_DIR.exists():
@@ -39,7 +60,7 @@ def cleanup_old_sessions():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    setup_logging(settings.LOG_LEVEL)
+    setup_logging(settings.LOG_LEVEL, log_dir=settings.LOG_DIR, keep_days=settings.LOG_KEEP_DAYS)
 
     # A missing API key is recoverable: the app boots and sends the user to the
     # /setup page instead of dying before the window opens (which, in the
@@ -90,4 +111,5 @@ async def index(request: Request):
         "date_from_str": date_from.strftime("%Y-%m-%dT%H:%M"),
         "date_to_str": date_to.strftime("%Y-%m-%dT%H:%M"),
         "sessions": sessions,
+        "pending_review": load_pending_review(),
     })

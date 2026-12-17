@@ -120,6 +120,21 @@ async def test_articles_the_model_skipped_are_counted(monkeypatch):
     assert _where(result)["a2"] == "Deal > 기타"          # parked, and reported
 
 
+async def test_skipped_articles_get_one_small_follow_up_call(monkeypatch):
+    stub = _install(monkeypatch, {"items": [{"n": 1, "c": "exit", "t": 1}]},
+                    {"items": [{"n": 2, "c": "fundraising", "t": 2},
+                               {"n": 3, "c": "bio_healthcare", "t": 3},
+                               {"n": 1, "c": "deal_etc", "t": 4}]})     # n=1 was not asked for
+    result = await lc.classify_articles(_arts(3))
+    assert len(stub.calls) == 2 and result.unclassified_count == 0
+    where = _where(result)
+    assert where["a1"] == "Deal > 투자회수"                 # first answer stands
+    assert where["a2"] == "Fundraising, LP 이슈 및 GP 선정"
+    follow_up = stub.calls[1]["messages"][0]["content"]
+    assert "[2] 제목" in follow_up and "[1] 제목" not in follow_up      # only the missing ones
+    assert stub.calls[1]["system"] == stub.calls[0]["system"]           # cached rules reused
+
+
 async def test_garbage_then_good_reply_recovers(monkeypatch):
     monkeypatch.setattr(lc.asyncio, "sleep", lambda *_: _noop())
     stub = _install(monkeypatch, {"items": [{"n": 99, "c": "nope", "t": 1}]}, _GOOD)

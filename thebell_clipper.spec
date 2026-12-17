@@ -45,6 +45,12 @@ hiddenimports = [
     "uvicorn.lifespan", "uvicorn.lifespan.on",
     "anyio._backends._asyncio",
     "app.routers.health", "app.routers.clipper", "app.routers.setup",
+    # Unattended run — imported inside launcher.main(), named here so a build
+    # can never ship without it.
+    "app.auto.cli", "app.auto.runner", "app.auto.state", "app.auto.gates",
+    "app.auto.notify", "app.auto.deliver", "app.auto.preflight", "app.auto.schedule",
+    "app.utils.secrets", "app.services.outputs", "app.services.learned",
+    "app.services.eval_store", "app.services.llm_usage",
     # selenium >= 4.28 resolves webdriver.Edge lazily through importlib, so
     # these never show up in the import graph. Named explicitly so a failure
     # of collect_submodules below can't silently drop the browser.

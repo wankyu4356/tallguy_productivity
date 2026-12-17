@@ -112,3 +112,8 @@ class SessionState(BaseModel):
     zip_path: str = ""
     date_from: datetime | None = None
     date_to: datetime | None = None
+    # Set for sessions an unattended run handed over for review: where its
+    # files live (the archive, not the 24-hour output folder) and which run.
+    origin: str = ""
+    output_dir: str = ""
+    run_date: str = ""

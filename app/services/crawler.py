@@ -8,7 +8,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 KST = ZoneInfo("Asia/Seoul")
@@ -49,6 +49,10 @@ SECTION_CODES = [
 ]
 
 
+# Pages read per section before giving up. 20 was enough for one day but cut a
+# catch-up run (several missed days) short without saying so.
+MAX_PAGES_PER_SECTION = 60
+
 LOGIN_TIMEOUT = 300  # 5 minutes max wait for manual login
 
 # How long to stay on the page after submitting credentials, so a device
@@ -65,8 +69,19 @@ DETAIL_HTTP_WORKERS = 4
 DETAIL_HTTP_TIMEOUT = 15
 DETAIL_HTTP_RETRIES = 3
 
+# Only a fallback: requests normally carry the browser's own User-Agent, so the
+# cookies are never presented by a client that looks different from the one
+# that logged in (the version here used to be frozen at 131).
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+       "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0")
+
+
+def _browser_ua(driver) -> str:
+    try:
+        ua = driver.execute_script("return navigator.userAgent") or ""
+    except Exception:
+        ua = ""
+    return ua.replace("Headless", "") or _UA
 
 _DETAIL_DATE_RE = re.compile(
     r'<span[^>]*class="[^"]*\bdate\b[^"]*"[^>]*>\s*'
@@ -101,8 +116,8 @@ def _cookie_header(driver) -> str:
         return ""
 
 
-def _http_get(url: str, cookie: str) -> str | None:
-    headers = {"User-Agent": _UA, "Accept-Language": "ko-KR,ko;q=0.9",
+def _http_get(url: str, cookie: str, ua: str = "") -> str | None:
+    headers = {"User-Agent": ua or _UA, "Accept-Language": "ko-KR,ko;q=0.9",
                "Referer": THEBELL_BASE + "/"}
     if cookie:
         headers["Cookie"] = cookie
@@ -149,9 +164,10 @@ def _fetch_details_over_http(driver, targets: list[ArticleInfo]) -> list[Article
     if not targets:
         return []
     cookie = _cookie_header(driver)
+    ua = _browser_ua(driver)
 
     def work(a: ArticleInfo) -> ArticleInfo | None:
-        page = _http_get(a.url, cookie)
+        page = _http_get(a.url, cookie, ua)
         if not page:
             return a
         date_text, summary = _extract_detail(page)
@@ -817,6 +833,36 @@ def _load_login_page(driver) -> bool:
     return False
 
 
+# How the last login got through, for unattended runs to report:
+#   path: "site"   — the browser reached the security program itself (normal)
+#         "relay"  — the app passed the program's reply to the page (fallback:
+#                    works, but means the browser permission is not holding)
+#         "manual" — a person finished the login
+#   notice: the last message thebell or the app gave when it did not work
+last_login: dict = {"path": "", "notice": "", "final": False}
+
+# What this app relies on in thebell's login page. If any of these disappears
+# the site changed its login, and it is better to learn that from a morning
+# alert than from a failed run.
+LOGIN_CONTRACT = (
+    "CheckLoginException", "DtaLoginCheck.asp", "LoginProc.asp",
+    "127.0.0.1:9999/INSTALL", "127.0.0.1:9999/GETCERTKEY",
+    'name="pseq"', 'name="id"', 'name="pw"', "CERTTEXT",
+)
+
+
+def check_login_contract() -> list[str]:
+    """Names from LOGIN_CONTRACT missing in the live login page ([] = unchanged).
+
+    A plain page load — nothing is submitted. Raises OSError when the page
+    cannot be fetched at all.
+    """
+    page = _http_get(THEBELL_LOGIN_URL, "")
+    if not page:
+        raise OSError("더벨 로그인 페이지를 불러오지 못했습니다")
+    return [m for m in LOGIN_CONTRACT if m not in page]
+
+
 def _auto_login_sync(driver, on_progress: callable | None = None) -> bool:
     """Attempt automatic login using configured credentials.
 
@@ -836,9 +882,11 @@ def _auto_login_sync(driver, on_progress: callable | None = None) -> bool:
 
     def tell(msg: str) -> None:
         logger.warning(f"{stage} {msg}")
+        last_login["notice"] = msg
         if on_progress:
             on_progress(msg)
 
+    last_login.update(path="", notice="", final=False)
     logger.info(f"{stage} 시작 | user_id={user_id[:3]}***")
     _load_login_page(driver)
 
@@ -846,6 +894,7 @@ def _auto_login_sync(driver, on_progress: callable | None = None) -> bool:
     # from this browser; its label says whether that worked.
     replies = None
     if _browser_reaches_agent(driver):
+        last_login["path"] = "site"
         logger.info(f"{stage} 브라우저 → 보안프로그램 연결 확인 — 더벨 로그인 그대로 진행")
     else:
         # The browser couldn't. Find out whether the agent is there at all.
@@ -871,11 +920,15 @@ def _auto_login_sync(driver, on_progress: callable | None = None) -> bool:
         # Relay the reply untouched — exactly what the page itself would have
         # received and put into pseq.
         replies = {"/INSTALL": "INSTALLED", "/GETCERTKEY": raw_key}
+        last_login["path"] = "relay"
 
     started, alert_text = _run_site_login(driver, user_id, password, replies)
     if alert_text:
         tell(f"⚠ 더벨: {alert_text}")
         if any(w in alert_text for w in _FINAL_ALERT_WORDS):
+            # thebell refused the account itself (wrong password, PC limit…).
+            # Trying again cannot help and may lock the account.
+            last_login["final"] = True
             return False
     if not started:
         # The page no longer has thebell's login function: drive its button.
@@ -906,6 +959,8 @@ def _auto_login_sync(driver, on_progress: callable | None = None) -> bool:
         for ind in ("아이디 또는 비밀번호", "로그인 실패", "입력해 주세요", "확인해 주세요"):
             if ind in page_source:
                 logger.warning(f"{stage} 로그인 실패 메시지 | match='{ind}' | elapsed={time.time()-t0:.1f}s")
+                last_login["final"] = True
+                last_login["notice"] = "아이디 또는 비밀번호를 확인해 주세요."
                 if on_progress:
                     on_progress("⚠ 아이디 또는 비밀번호를 확인해 주세요. 브라우저에서 직접 로그인해 주세요.")
                 return False
@@ -974,8 +1029,12 @@ def _manual_login_sync(
     return ok
 
 
-def _login_sync(driver, on_progress: callable | None = None) -> bool:
-    """Combined login: try auto-login first, then wait for the user."""
+def _login_sync(driver, on_progress: callable | None = None, unattended: bool = False) -> bool:
+    """Combined login: try auto-login first, then wait for the user.
+
+    unattended: nobody is at the screen, so a failed automatic login is the
+    answer — do not sit for five minutes waiting for a click.
+    """
     stage = "[로그인]"
     t0 = time.time()
     logger.info(f"{stage} ===== 로그인 프로세스 시작 =====")
@@ -994,8 +1053,15 @@ def _login_sync(driver, on_progress: callable | None = None) -> bool:
             f"elapsed={time.time()-t0:.1f}s"
         )
 
+    if unattended:
+        logger.warning(f"{stage} 자동 로그인 실패 (무인 실행 — 수동 대기 없음) | "
+                       f"elapsed={time.time()-t0:.1f}s")
+        return False
+
     logger.info(f"{stage} 수동 로그인 모드로 전환 | elapsed={time.time()-t0:.1f}s")
     result = _manual_login_sync(driver, on_progress=on_progress)
+    if result:
+        last_login["path"] = "manual"
     logger.info(
         f"{stage} ===== 로그인 프로세스 종료 | result={'성공' if result else '실패'} | "
         f"total_elapsed={time.time()-t0:.1f}s ====="
@@ -1003,10 +1069,21 @@ def _login_sync(driver, on_progress: callable | None = None) -> bool:
     return result
 
 
-async def login(context: SeleniumContext, on_progress: callable | None = None) -> bool:
+def relogin_sync(driver, on_progress: callable | None = None, unattended: bool = False) -> bool:
+    """Log in again mid-run, on the same window (used when an article comes
+    back as the logged-out version)."""
+    try:
+        return _login_sync(driver, on_progress, unattended)
+    except Exception as e:
+        logger.error(f"[로그인] 재로그인 오류 | {type(e).__name__}: {str(e)[:200]}")
+        return False
+
+
+async def login(context: SeleniumContext, on_progress: callable | None = None,
+                unattended: bool = False) -> bool:
     """Login to TheBell. Tries auto-login first, then manual. Returns True on success."""
     try:
-        return await asyncio.to_thread(_login_sync, context.driver, on_progress)
+        return await asyncio.to_thread(_login_sync, context.driver, on_progress, unattended)
     except Exception as e:
         logger.error(
             f"[로그인] 치명적 오류 | error={type(e).__name__}: {str(e)[:300]}",
@@ -1015,10 +1092,21 @@ async def login(context: SeleniumContext, on_progress: callable | None = None) -
         return False
 
 
-def _parse_datetime(date_str: str) -> datetime | None:
+def _short_date(now: datetime, month: int, day: int, hour: int = 0, minute: int = 0) -> datetime:
+    """A date written without its year. Lists only show past articles, so a
+    result well in the future means the year just rolled over: "12-31" read on
+    2 January is last year's, not eleven months ahead (which used to count as
+    "inside the window" and pull every old article into January's first runs)."""
+    dt = datetime(now.year, month, day, hour, minute, tzinfo=KST)
+    if dt - now > timedelta(days=2):
+        dt = dt.replace(year=now.year - 1)
+    return dt
+
+
+def _parse_datetime(date_str: str, now: datetime | None = None) -> datetime | None:
     """Parse TheBell date string into datetime."""
     date_str = date_str.strip()
-    now = datetime.now(KST)
+    now = now or datetime.now(KST)
 
     patterns = [
         # Full: 2026.03.09 09:27 or 2026-03-09 09:27
@@ -1042,11 +1130,10 @@ def _parse_datetime(date_str: str) -> datetime | None:
                     return datetime(int(groups[0]), int(groups[1]), int(groups[2]),
                                     tzinfo=KST)
                 elif kind == "short_datetime":
-                    return datetime(now.year, int(groups[0]), int(groups[1]),
-                                    int(groups[2]), int(groups[3]), tzinfo=KST)
+                    return _short_date(now, int(groups[0]), int(groups[1]),
+                                       int(groups[2]), int(groups[3]))
                 elif kind == "short_date":
-                    return datetime(now.year, int(groups[0]), int(groups[1]),
-                                    tzinfo=KST)
+                    return _short_date(now, int(groups[0]), int(groups[1]))
             except (ValueError, OverflowError):
                 continue
     return None
@@ -1738,14 +1825,19 @@ def _crawl_section_sync(
     date_from: datetime,
     date_to: datetime,
     on_progress: callable | None = None,
+    info: dict | None = None,
 ) -> list[ArticleInfo]:
-    """Crawl articles from the currently navigated section with pagination."""
+    """Crawl articles from the currently navigated section with pagination.
+
+    `info`, when given, receives {"pages": n, "truncated": bool}.
+    """
     stage = f"[크롤링:섹션:{category_label}]"
     t0 = time.time()
     all_articles = []
     seen_ids = set()
     page_num = 1
-    max_pages = 20
+    max_pages = MAX_PAGES_PER_SECTION
+    truncated = False
     consecutive_undated_pages = 0  # track pages with no datable articles
     logger.info(f"{stage} 시작 | date_range={date_from.strftime('%Y-%m-%d %H:%M')}~{date_to.strftime('%Y-%m-%d %H:%M')}")
 
@@ -1768,15 +1860,16 @@ def _crawl_section_sync(
         seen_ids.update(new_ids)
 
         # Filter by date window — undated articles are ALWAYS included (never miss)
-        found_old = False
         dated_count = 0
+        last_dated_is_old = False
         for a in articles:
             if a.published_at:
                 dated_count += 1
+                last_dated_is_old = a.published_at < date_from
                 if date_from <= a.published_at <= date_to:
                     all_articles.append(a)
                 elif a.published_at < date_from:
-                    found_old = True
+                    pass
                 # future dates: include (clock skew tolerance)
                 else:
                     all_articles.append(a)
@@ -1793,7 +1886,11 @@ def _crawl_section_sync(
         if on_progress:
             on_progress(f"{category_label}: {len(all_articles)}개 수집 중... (페이지 {page_num})")
 
-        if found_old:
+        # The list runs newest-first, so the window is behind us once the page
+        # *ends* on an old article. One old article elsewhere on the page (a
+        # pinned or re-published piece) used to end the section right there,
+        # dropping everything on the following pages.
+        if last_dated_is_old:
             break
 
         # Safety: if 3+ consecutive pages have zero parseable dates,
@@ -1808,12 +1905,21 @@ def _crawl_section_sync(
             )
             break
 
+        if page_num >= max_pages:
+            truncated = True
+            logger.warning(f"{stage} 페이지 상한({max_pages}) 도달 — 더 오래된 기사는 읽지 못했습니다")
+            if on_progress:
+                on_progress(f"⚠ {category_label}: 페이지 상한({max_pages})에 닿아 일부만 수집했습니다")
+            break
+
         # Try to go to next page
         if not _click_next_page(driver):
             break
 
         page_num += 1
 
+    if info is not None:
+        info.update(pages=page_num, truncated=truncated)
     elapsed = time.time() - t0
     logger.info(
         f"{stage} 완료 | 기사={len(all_articles)}개 | 페이지={page_num} | elapsed={elapsed:.1f}s"
@@ -1829,8 +1935,14 @@ async def crawl_all_categories(
     date_from: datetime,
     date_to: datetime,
     on_progress: callable | None = None,
+    report: dict | None = None,
 ) -> list[ArticleInfo]:
-    """Crawl all target categories by navigating directly to section URLs."""
+    """Crawl all target categories by navigating directly to section URLs.
+
+    `report`, when given, receives {"sections": [{label, code, count, error,
+    truncated}], "failed": [labels], "truncated": [labels], "crashed": bool} so
+    an unattended run can tell "no news" from "a section did not load".
+    """
 
     def _crawl_sync():
         stage = "[크롤링:전체]"
@@ -1842,6 +1954,7 @@ async def crawl_all_categories(
 
         # Per-section tracking for summary
         section_results = []  # list of (label, code, article_count, elapsed, error_msg)
+        truncated_sections: list[str] = []
 
         logger.info(
             f"{stage} ===== 크롤링 시작 ===== | "
@@ -1863,8 +1976,10 @@ async def crawl_all_categories(
                     on_progress(f"⚠ '{label}' {error_msg}")
                 continue
 
+            sec_info: dict = {}
             try:
-                articles = _crawl_section_sync(driver, label, date_from, date_to, on_progress)
+                articles = _crawl_section_sync(driver, label, date_from, date_to,
+                                               on_progress, sec_info)
             except Exception as e:
                 elapsed_s = time.time() - t_section
                 error_msg = f"섹션 크롤링 예외: {type(e).__name__}: {str(e)[:200]}"
@@ -1886,6 +2001,8 @@ async def crawl_all_categories(
 
             elapsed_s = time.time() - t_section
             section_results.append((label, code, new_count, elapsed_s, None))
+            if sec_info.get("truncated"):
+                truncated_sections.append(label)
             logger.info(
                 f"{stage} 섹션 완료: {label} | 신규={new_count}개 (중복제외) | "
                 f"원본={len(articles)}개 | elapsed={elapsed_s:.1f}s"
@@ -1948,6 +2065,13 @@ async def crawl_all_categories(
                 summary_lines.append(f"  [{code}] {label}: {err}")
 
         logger.info("\n".join(summary_lines))
+        if report is not None:
+            report.update(
+                sections=[{"label": l, "code": c, "count": n, "error": err,
+                           "truncated": l in truncated_sections}
+                          for l, c, n, _, err in section_results],
+                failed=[r[0] for r in failed_sections],
+                truncated=truncated_sections, crashed=False)
 
         if on_progress:
             success_msg = f"크롤링 요약: {len(success_sections)}/{len(SECTION_CODES)} 섹션 성공, 총 {len(all_articles)}개 기사 ({total_elapsed:.0f}초)"
@@ -1968,4 +2092,7 @@ async def crawl_all_categories(
             f"categories={len(SECTION_CODES)}개",
             exc_info=True,
         )
+        if report is not None:
+            report.update(sections=[], failed=[l for l, _ in SECTION_CODES],
+                          truncated=[], crashed=True, error=f"{type(e).__name__}: {str(e)[:200]}")
         return []

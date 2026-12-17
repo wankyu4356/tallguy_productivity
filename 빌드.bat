@@ -33,6 +33,8 @@ where git >nul 2>&1
 if not errorlevel 1 if exist "%REPO%.git" (
     echo       최신 버전 확인 중...
     git -C "%REPO%." pull --ff-only >nul 2>&1
+    if errorlevel 1 echo       [주의] 최신 버전을 받지 못했습니다. 지금 있는 버전으로 진행합니다.
+    git -C "%REPO%." log -1 "--format=      현재 버전: %%h %%cs"
 )
 echo.
 

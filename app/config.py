@@ -72,6 +72,55 @@ class Settings(BaseSettings):
     # Cleanup
     CLEANUP_HOURS: int = 24
 
+    # Logs: one file per day under LOG_DIR.
+    LOG_DIR: Path = data_path("logs")
+    LOG_KEEP_DAYS: int = 30
+
+    # Extra non-working / working days the built-in calendar cannot know about
+    # (임시공휴일, 회사 휴무, 대체 근무일). Comma-separated YYYY-MM-DD.
+    EXTRA_HOLIDAYS: str = ""
+    EXTRA_WORKDAYS: str = ""
+
+    # --- Unattended run (TheBellNewsClipper.exe --auto) ---
+    # "full": deliver when every quality check passes, otherwise hold for review.
+    # "approve": always stop before delivery and wait for a person to confirm.
+    AUTO_MODE: str = "full"
+    # Show the browser window during an unattended run. Headless has not been
+    # confirmed against thebell's device check, so the default keeps the window.
+    AUTO_HEADLESS: bool = False
+    # Roughly how many articles to pick. 0 = let the model decide.
+    AUTO_MAX_COUNT: int = 0
+    AUTO_RUN_TIME: str = "10:10"
+    AUTO_PROFILE_DIR: Path = data_path("browser_profile_auto")
+    # If runs were missed, reach back at most this many days.
+    AUTO_MAX_LOOKBACK_DAYS: int = 5
+    # Every run's files are kept here (never auto-deleted unless KEEP_DAYS > 0).
+    ARCHIVE_DIR: Path = data_path("archive")
+    ARCHIVE_KEEP_DAYS: int = 0
+    STATE_DIR: Path = data_path("state")
+    LEDGER_KEEP_DAYS: int = 14
+
+    # Where finished clippings are copied (e.g. a shared drive). Empty = archive only.
+    DELIVERY_DIR: str = ""
+
+    # Notifications. Either or both; a run with neither still writes its report.
+    NOTIFY_WEBHOOK_URL: str = ""        # Teams / Slack incoming webhook
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_STARTTLS: bool = True
+    MAIL_FROM: str = ""
+    MAIL_TO: str = ""                   # comma-separated
+    MAIL_ATTACH_MAX_MB: int = 15        # larger PDFs are linked, not attached
+
+    # Quality checks. A failed check holds the run for review instead of delivering.
+    GATE_MIN_ARTICLES: int = 20         # fewer crawled than this = something is wrong
+    GATE_MIN_SELECTED: int = 5
+    GATE_MAX_SELECTED: int = 80
+    GATE_MAX_FETCH_FAILED: int = 0      # articles allowed to be missing
+    GATE_MAX_UNCLASSIFIED: int = 2
+
     model_config = {
         "env_file": str(env_file()),
         "env_file_encoding": "utf-8",
@@ -94,7 +143,25 @@ class Settings(BaseSettings):
         return bool(self.ANTHROPIC_API_KEY)
 
 
-settings = Settings()
+# Values kept in the Windows Credential Manager instead of .env when available.
+SECRET_FIELDS = ("ANTHROPIC_API_KEY", "THEBELL_PW", "SMTP_PASSWORD", "NOTIFY_WEBHOOK_URL")
+
+
+def _overlay_secrets(s: Settings) -> Settings:
+    """Fill secrets that .env leaves empty from the OS credential store."""
+    try:
+        from app.utils import secrets
+        for name in SECRET_FIELDS:
+            if not getattr(s, name):
+                value = secrets.get(name)
+                if value:
+                    object.__setattr__(s, name, value)
+    except Exception:
+        pass
+    return s
+
+
+settings = _overlay_secrets(Settings())
 
 
 def reload_settings() -> Settings:
@@ -103,7 +170,7 @@ def reload_settings() -> Settings:
     Callers hold a reference to the module-level `settings` object, so the
     values are copied onto it rather than rebinding the name.
     """
-    fresh = Settings()
+    fresh = _overlay_secrets(Settings())
     for name in fresh.__class__.model_fields:
         object.__setattr__(settings, name, getattr(fresh, name))
     return settings

@@ -261,8 +261,39 @@ def _close_extra_windows(driver, keep_window: str):
             pass
 
 
+MAX_RELOGINS = 2      # per fetch pass — more than that is not a blip
+
+
+class LoginExpired(Exception):
+    """thebell served the logged-out version of an article."""
+
+
+# What thebell puts *inside the article body* when the reader is not logged in
+# (or not entitled): a teaser, then this line and a login form. The matching
+# print page comes back empty, so the PDF used to be a blank sheet that went
+# into the clipping without anyone noticing.
+_PAYWALL_MARKERS = ("유료회원 전용",)
+# A print page with less visible text than this has no article in it.
+_PRINT_MIN_CHARS = 80
+
+
+def _is_paywalled(body_text: str) -> bool:
+    return any(m in body_text for m in _PAYWALL_MARKERS)
+
+
+def _page_text_len(driver) -> int:
+    try:
+        return int(driver.execute_script(
+            "return document.body ? document.body.innerText.trim().length : 0") or 0)
+    except Exception:
+        return -1        # unknown — do not treat as empty
+
+
 def _fetch_article_sync(driver, article: ArticleInfo, output_dir: Path) -> ArticleWithContent:
-    """Fetch a single article: extract content and save as PDF (synchronous)."""
+    """Fetch a single article: extract content and save as PDF (synchronous).
+
+    Raises LoginExpired when the page is the logged-out version.
+    """
     t0 = time.time()
     result = ArticleWithContent(info=article)
     original_window = driver.current_window_handle
@@ -295,6 +326,10 @@ def _fetch_article_sync(driver, article: ArticleInfo, output_dir: Path) -> Artic
         # Extract article content
         logger.debug(f"[T+{time.time()-t0:.1f}s] 본문 추출 시작")
         content_selectors = [
+            # thebell's article body. Without these the text fell through to
+            # the whole-page fallback, which starts with the site's menus — so
+            # most of what classification read was navigation, not the article.
+            '#article_main', '.viewSection',
             '.article_content', '.articleContent', '.news_content',
             '.view_content', '.article_body', '.newsContent',
             '#article_content', '#newsContent', '.content_area',
@@ -316,6 +351,10 @@ def _fetch_article_sync(driver, article: ArticleInfo, output_dir: Path) -> Artic
             if body_els:
                 content = body_els[0].text.strip()[:3000]
                 matched_sel = "body(fallback)"
+                logger.warning(f"본문 영역을 찾지 못해 페이지 전체 텍스트 사용 | {article.title[:40]}")
+
+        if _is_paywalled(content):
+            raise LoginExpired(f"로그아웃 상태의 기사 화면: {article.title[:40]}")
 
         result.content = content[:5000]
         logger.debug(
@@ -334,6 +373,14 @@ def _fetch_article_sync(driver, article: ArticleInfo, output_dir: Path) -> Artic
             f"used_print={used_print_page} | windows={len(driver.window_handles)} | "
             f"url={driver.current_url}"
         )
+
+        if used_print_page:
+            # Give a slow page a moment before calling it empty.
+            deadline = time.time() + 2.5
+            while 0 <= _page_text_len(driver) < _PRINT_MIN_CHARS:
+                if time.time() > deadline:
+                    raise LoginExpired(f"프린트 화면이 비어 있음: {article.title[:40]}")
+                time.sleep(0.3)
 
         # Generate PDF using Chrome DevTools Protocol
         logger.debug(f"[T+{time.time()-t0:.1f}s] CDP printToPDF 시작")
@@ -355,6 +402,9 @@ def _fetch_article_sync(driver, article: ArticleInfo, output_dir: Path) -> Artic
         _close_extra_windows(driver, original_window)
         logger.debug(f"[T+{time.time()-t0:.1f}s] 기사 처리 완료")
 
+    except LoginExpired:
+        _close_extra_windows(driver, original_window)
+        raise
     except InvalidSessionIdException as e:
         _log_browser_state(driver, "InvalidSessionId")
         logger.error(
@@ -407,45 +457,104 @@ def _fetch_articles_sync(
     output_dir: Path,
     on_progress: callable | None = None,
     on_step: callable | None = None,
+    relogin: callable | None = None,
+    report: dict | None = None,
 ) -> list[ArticleWithContent]:
-    """Fetch multiple articles sequentially (synchronous)."""
-    results = []
-    pdf_ok = 0
-    pdf_fail = 0
+    """Fetch multiple articles sequentially (synchronous).
+
+    relogin: called (with the driver) when an article comes back logged-out;
+             returns True once the session is restored. At most MAX_RELOGINS
+             times per call.
+    report:  receives {"failed": [{id, title, reason}], "relogins": n,
+             "session_died": bool} — what did not make it, and why.
+    """
+    results: list[ArticleWithContent] = []
+    failed: list[dict] = []
+    relogins = 0
+    session_died = False
     start_time = time.time()
+
+    def one(article: ArticleInfo) -> ArticleWithContent | None:
+        """Fetch with one re-login on a logged-out page. None = no PDF."""
+        nonlocal relogins
+        for attempt in range(2):
+            try:
+                r = _fetch_article_sync(driver, article, output_dir)
+                return r if r.pdf_path else None
+            except LoginExpired as e:
+                logger.warning(f"세션 만료 감지 | {e}")
+                if attempt or relogin is None or relogins >= MAX_RELOGINS:
+                    raise
+                relogins += 1
+                if on_progress:
+                    on_progress("⚠ 더벨 로그인이 풀려 다시 로그인합니다...")
+                if not relogin(driver):
+                    raise
+        return None
+
+    def note(article: ArticleInfo, reason: str) -> None:
+        failed.append({"id": article.id, "title": article.title, "reason": reason})
+
+    retry: list[ArticleInfo] = []
     for i, article in enumerate(articles):
         if on_step:
             on_step(i + 1, len(articles), article.title)
         if on_progress:
             on_progress(f"기사 수집 중: {i + 1}/{len(articles)} - {article.title[:30]}...")
         try:
-            result = _fetch_article_sync(driver, article, output_dir)
-            results.append(result)
-            if result.pdf_path:
-                pdf_ok += 1
+            r = one(article)
+            if r:
+                results.append(r)
             else:
-                pdf_fail += 1
+                retry.append(article)
+        except LoginExpired:
+            note(article, "로그인 필요(유료 화면)")
         except (InvalidSessionIdException, WebDriverException) as e:
+            session_died = True
             elapsed = time.time() - start_time
             logger.error(
-                f"브라우저 세션 사망 — 수집 중단 | "
-                f"완료={len(results)}/{len(articles)} | "
-                f"PDF성공={pdf_ok} PDF실패={pdf_fail} | "
-                f"실패기사={article.title[:40]} | "
-                f"경과={elapsed:.1f}초 | "
-                f"error={type(e).__name__}"
+                f"브라우저 세션 사망 — 수집 중단 | 완료={len(results)}/{len(articles)} | "
+                f"실패기사={article.title[:40]} | 경과={elapsed:.1f}초 | error={type(e).__name__}"
             )
             if on_progress:
-                on_progress(
-                    f"⚠ 브라우저 오류로 중단: {len(results)}/{len(articles)}개만 수집됨"
-                )
+                on_progress(f"⚠ 브라우저 오류로 중단: {len(results)}/{len(articles)}개만 수집됨")
+            for rest in articles[i:]:
+                note(rest, "브라우저 종료")
+            retry = []
             break
 
+    # A timeout or a one-off page error gets a second go once the rest is done,
+    # instead of quietly leaving the article out of the clipping.
+    for article in retry:
+        if on_progress:
+            on_progress(f"다시 시도: {article.title[:30]}...")
+        try:
+            r = one(article)
+        except LoginExpired:
+            note(article, "로그인 필요(유료 화면)")
+            continue
+        except (InvalidSessionIdException, WebDriverException):
+            session_died = True
+            note(article, "브라우저 종료")
+            continue
+        if r:
+            results.append(r)
+        else:
+            note(article, "PDF 생성 실패")
+
+    order = {a.id: n for n, a in enumerate(articles)}
+    results.sort(key=lambda r: order.get(r.info.id, 0))
     elapsed = time.time() - start_time
     logger.info(
-        f"기사 수집 완료 | {len(results)}/{len(articles)}개 | "
-        f"PDF성공={pdf_ok} PDF실패={pdf_fail} | {elapsed:.1f}초"
+        f"기사 수집 완료 | {len(results)}/{len(articles)}개 | 실패={len(failed)} | "
+        f"재로그인={relogins} | {elapsed:.1f}초"
     )
+    if failed and on_progress:
+        on_progress(f"⚠ {len(failed)}개 기사를 가져오지 못했습니다: "
+                    + ", ".join(f["title"][:20] for f in failed[:5])
+                    + (" 외" if len(failed) > 5 else ""))
+    if report is not None:
+        report.update(failed=failed, relogins=relogins, session_died=session_died)
     return results
 
 
@@ -455,9 +564,12 @@ async def fetch_articles(
     output_dir: Path,
     on_progress: callable | None = None,
     on_step: callable | None = None,
+    relogin: callable | None = None,
+    report: dict | None = None,
 ) -> list[ArticleWithContent]:
     """Fetch multiple articles with sequential processing."""
     output_dir.mkdir(parents=True, exist_ok=True)
     return await asyncio.to_thread(
-        _fetch_articles_sync, context.driver, articles, output_dir, on_progress, on_step
+        _fetch_articles_sync, context.driver, articles, output_dir, on_progress, on_step,
+        relogin, report,
     )

@@ -63,7 +63,7 @@ def test_http_path_fills_articles_and_reports_leftovers(monkeypatch):
             _article(id="a3", url="https://x/3")]
     # a3's page comes back empty, the way a blocked or changed page would
     pages = {"https://x/1": ARTICLE_HTML, "https://x/2": ARTICLE_HTML, "https://x/3": None}
-    monkeypatch.setattr(cr, "_http_get", lambda u, c: pages[u])
+    monkeypatch.setattr(cr, "_http_get", lambda u, c, ua="": pages[u])
     driver = SimpleNamespace(get_cookies=lambda: [{"name": "s", "value": "1"}])
 
     leftover = cr._fetch_details_over_http(driver, arts)
@@ -78,7 +78,7 @@ def test_http_path_fills_articles_and_reports_leftovers(monkeypatch):
 def test_http_path_never_overwrites_existing_values(monkeypatch):
     known = datetime(2020, 1, 1, 9, 0, tzinfo=KST)
     a = _article(published_at=known, summary="이미 있는 요약입니다. 덮어쓰면 안 됩니다.")
-    monkeypatch.setattr(cr, "_http_get", lambda u, c: ARTICLE_HTML)
+    monkeypatch.setattr(cr, "_http_get", lambda u, c, ua="": ARTICLE_HTML)
     cr._fetch_details_over_http(SimpleNamespace(get_cookies=lambda: []), [a])
 
     assert a.published_at == known

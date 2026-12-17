@@ -45,10 +45,34 @@ def _read_env() -> dict[str, str]:
     return values
 
 
+def _protect_secrets(values: dict[str, str]) -> list[str]:
+    """Move secrets from .env into the Windows Credential Manager.
+
+    A value leaves .env only after it has been read back from the store
+    unchanged, so a failure here costs nothing: the value simply stays where
+    it was. Returns the names that were moved.
+    """
+    from app.config import SECRET_FIELDS
+    from app.utils import secrets
+
+    moved = []
+    if not secrets.available():
+        return moved
+    for name in SECRET_FIELDS:
+        value = values.get(name, "")
+        if value and secrets.store(name, value):
+            values[name] = ""
+            moved.append(name)
+    if moved:
+        logger.info(f"Windows 자격 증명 관리자로 옮김: {', '.join(moved)}")
+    return moved
+
+
 def _write_env(updates: dict[str, str]) -> None:
     """Merge `updates` into .env, keeping any keys we don't manage."""
     values = _read_env()
     values.update({k: v for k, v in updates.items() if v})
+    _protect_secrets(values)
 
     lines = [
         "# 더벨 News Clipper 설정",

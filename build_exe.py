@@ -171,6 +171,8 @@ def main() -> int:
                "--hidden-import", "uvicorn.protocols.http.auto",
                "--hidden-import", "uvicorn.lifespan.on",
                "--hidden-import", "app.routers.setup",
+               "--collect-submodules", "app.auto",
+               "--hidden-import", "app.utils.secrets",
                "--strip", "--console",
                str(obf_root / "launcher.py")]
         print("빌드 시작 (난독화)... (몇 분 걸립니다)\n")
@@ -198,6 +200,8 @@ def main() -> int:
                "--hidden-import", "uvicorn.protocols.http.auto",
                "--hidden-import", "uvicorn.lifespan.on",
                "--hidden-import", "app.routers.setup",
+               "--collect-submodules", "app.auto",
+               "--hidden-import", "app.utils.secrets",
                str(ROOT / "launcher.py")]
 
     print("빌드 시작... (몇 분 걸립니다)\n")

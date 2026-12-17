@@ -43,13 +43,51 @@ class CompactFormatter(logging.Formatter):
         return line
 
 
-def setup_logging(level: str = "INFO"):
+class _DatedFormatter(CompactFormatter):
+    """Same line, with the date in front — a log file outlives the day."""
+
+    def format(self, record):
+        from datetime import datetime as _dt
+        return f"{_dt.fromtimestamp(record.created):%Y-%m-%d} {super().format(record)}"
+
+
+def _file_handler(log_dir, keep_days: int, name: str):
+    """One file per day (<name>_YYYY-MM-DD.log); files older than keep_days go."""
+    import time as _time
+    from datetime import datetime as _dt
+    from pathlib import Path
+
+    log_dir = Path(log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    cutoff = _time.time() - max(1, keep_days) * 86400
+    for old in log_dir.glob("*.log"):
+        try:
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+        except OSError:
+            pass
+    handler = logging.FileHandler(log_dir / f"{name}_{_dt.now():%Y-%m-%d}.log", encoding="utf-8")
+    handler.setFormatter(_DatedFormatter())
+    return handler
+
+
+def setup_logging(level: str = "INFO", log_dir=None, keep_days: int = 30, name: str = "clipper"):
+    """Console logging, plus a daily file under `log_dir` when given.
+
+    The console was the only record: closing the window — or running from the
+    task scheduler with no window at all — left nothing to look at afterwards.
+    """
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(CompactFormatter())
     root = logging.getLogger()
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
     root.handlers.clear()
     root.addHandler(handler)
+    if log_dir is not None:
+        try:
+            root.addHandler(_file_handler(log_dir, keep_days, name))
+        except OSError as e:
+            root.warning(f"로그 파일을 만들지 못했습니다 ({log_dir}): {e}")
 
     # Suppress noisy third-party loggers
     for noisy in ["selenium", "urllib3", "asyncio", "httpcore", "httpx"]:

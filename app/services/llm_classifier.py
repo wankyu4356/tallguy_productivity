@@ -629,6 +629,30 @@ def _items_to_legacy(items: list, id_by_n: dict[int, str]) -> tuple[dict, int]:
     return {"classification": cls, "article_order": order, "importance_tier": tiers}, len(seen)
 
 
+async def _classify_missing(client, model: str, system, missing: list, limit: int,
+                            effort: str | None) -> list:
+    """One follow-up call for the articles a classification reply skipped."""
+    text = "\n---\n".join(
+        f"[{n}] 제목: {a.info.title}\n출처 섹션(참고용): {a.info.subcategory}\n본문:\n{a.content[:limit]}"
+        for n, a in missing)
+    try:
+        response = await _call_llm(
+            client, "classify-missing", model=model, system=system,
+            messages=[{"role": "user", "content": "기사들:\n" + text + "\n\n" + _OUTPUT_SPEC}],
+            max_tokens=4096, effort=effort, schema=_CLASSIFY_SCHEMA)
+        raw = _extract_json(_text_of(response))
+        items = json.loads(raw).get("items") if raw else None
+        wanted = {n for n, _ in missing}
+        got = [i for i in (items or []) if isinstance(i, dict) and i.get("n") in wanted]
+        logger.info(f"Classification: 빠진 {len(missing)}건 중 {len(got)}건 추가 분류")
+        return got
+    except TokenBudgetExceeded:
+        raise
+    except Exception as e:
+        logger.warning(f"빠진 기사 추가 분류 실패 (기존 결과 유지): {e}")
+        return []
+
+
 async def classify_articles(
     articles: list[ArticleWithContent],
     strict: bool = False,
@@ -709,6 +733,17 @@ async def classify_articles(
                 last_error = "0 articles classified from response"
                 logger.error(f"Classification returned 0 articles! (first 500): {text[:500]}")
                 continue
+
+            if placed < len(articles):
+                # Ask again for just the articles the model left out — a few
+                # hundred tokens, instead of parking them under "Deal > 기타"
+                # or paying for the whole list a second time.
+                done = set(data["importance_tier"])
+                missing = [(n, a) for n, a in numbered if a.info.id not in done]
+                extra = await _classify_missing(client, model, system, missing, limit, effort)
+                if extra:
+                    items = items + extra
+                    data, placed = _items_to_legacy(items, id_by_n)
 
             result = _parse_classification(data, articles)
             _resort_by_tier(result, data["importance_tier"])
