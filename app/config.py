@@ -35,6 +35,27 @@ class Settings(BaseSettings):
             return DEFAULT_CLAUDE_MODEL
         return _RETIRED_MODELS.get(v, v)
 
+    # --- Token economy (see app/services/llm_usage.py) ---
+    # Model for the title+summary triage step. Empty = same as CLAUDE_MODEL.
+    # "claude-haiku-4-5" halves that step's price; check quality with
+    # tools/eval_llm.py before switching.
+    RECOMMEND_MODEL: str = ""
+    # Reasoning depth for classification. The API default is "high"; a fixed
+    # taxonomy rarely needs it. A user-requested re-classification uses "high".
+    CLASSIFY_EFFORT: str = "medium"
+    # Characters of each article body sent for classification.
+    CLASSIFY_BODY_CHARS: int = 1500
+    # Send the triage step through the Message Batches API (50% cheaper, but
+    # results can take minutes to an hour). Only used by unattended runs.
+    LLM_USE_BATCH: bool = False
+    # Stop a run that has used this many tokens in total. 0 = no limit.
+    LLM_TOKEN_BUDGET: int = 800_000
+    # Days to keep saved model inputs/outputs for tools/eval_llm.py.
+    EVAL_KEEP_DAYS: int = 30
+    # How many recent human corrections (selection / table of contents) to show
+    # the model as examples. 0 = off.
+    LEARN_FROM_EDITS: int = 8
+
     # App settings
     OUTPUT_DIR: Path = data_path("output")
     LOG_LEVEL: str = "INFO"

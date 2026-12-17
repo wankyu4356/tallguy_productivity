@@ -11,3 +11,8 @@ output/*
 *.log
 .pytest_cache/
 browser_profile/
+browser_profile_auto/
+eval/
+logs/
+archive/
+state/

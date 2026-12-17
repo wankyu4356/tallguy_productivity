@@ -32,6 +32,9 @@ class ArticleRecommendation(BaseModel):
     article_id: str
     recommended: bool = False
     reason: str = ""
+    # True when the model call for this article failed. `recommended` is then
+    # True only so the UI shows it for manual choice — it is not a real pick.
+    failed: bool = False
 
 
 class ClassificationCategory(BaseModel):
@@ -56,6 +59,8 @@ class ClassifiedOutput(BaseModel):
     article_order: list[str] = []  # ordered article IDs
     is_fallback: bool = False  # True if LLM classification failed
     fallback_reason: str = ""  # 실패 원인
+    # Articles the model left out, which were parked under "Deal > 기타".
+    unclassified_count: int = 0
 
 
 class SessionStatus(str, Enum):

@@ -61,6 +61,41 @@ class SelectRequest(BaseModel):
     article_ids: list[str]
 
 
+_usage: dict = {}   # session_id -> UsageTracker
+
+
+def _use_usage(session_id: str):
+    """One token account per clipping session, shared by its background tasks."""
+    from app.services import llm_usage
+    if session_id not in _usage:
+        _usage[session_id] = llm_usage.UsageTracker(budget=settings.LLM_TOKEN_BUDGET)
+    return llm_usage.use(_usage[session_id])
+
+
+def _placement_of(classification) -> dict[str, str]:
+    """{article_id: "Category > Sub > Item"} for a confirmed table of contents."""
+    out: dict[str, str] = {}
+    for cat in classification.categories:
+        for aid in cat.articles:
+            out[aid] = cat.name
+        for sub in cat.subcategories:
+            for aid in sub.articles:
+                out[aid] = f"{cat.name} > {sub.name}"
+            for item in sub.sub_items:
+                for aid in item.articles:
+                    out[aid] = f"{cat.name} > {sub.name} > {item.name}"
+    return out
+
+
+def _record_label(stage: str, payload: dict) -> None:
+    """Keep what the person confirmed — the answer key for tools/eval_llm.py."""
+    try:
+        from app.services import eval_store
+        eval_store.save(stage, payload)
+    except Exception as e:
+        logger.debug(f"eval 라벨 기록 실패: {e}")
+
+
 @router.post("/api/crawl")
 async def start_crawl(body: CrawlRequest, background_tasks: BackgroundTasks):
     """Start crawling TheBell articles."""
@@ -226,6 +261,7 @@ async def _recommend_task(session_id: str, max_count: int | None = None):
     session.status = SessionStatus.RECOMMENDING
     task_stage = "[태스크:추천]"
     t0 = _time.time()
+    _use_usage(session_id)
 
     try:
         count_msg = f" (목표: 약 {max_count}개)" if max_count else ""
@@ -285,6 +321,8 @@ async def select_articles(session_id: str, body: SelectRequest):
 
     session.selected_ids = body.article_ids
     session.status = SessionStatus.SELECTED
+    _record_label("select_final", {"selected": list(body.article_ids),
+                                   "all": [a.id for a in session.articles]})
     return {"status": "selected", "count": len(body.article_ids)}
 
 
@@ -311,6 +349,7 @@ async def _generate_task(session_id: str):
     session.status = SessionStatus.GENERATING
     task_stage = "[태스크:생성]"
     t0 = _time.time()
+    _use_usage(session_id)
 
     bm = _get_browser_manager()
     ctx = None
@@ -441,6 +480,7 @@ async def _reclassify_task(session_id: str):
     session.status = SessionStatus.GENERATING
     task_stage = "[태스크:재분류]"
     t0 = _time.time()
+    _use_usage(session_id)
 
     try:
         articles = session.articles_with_content
@@ -560,6 +600,15 @@ async def _finalize_task(session_id: str):
 
 class RewindRequest(BaseModel):
     target_status: str  # "crawl_done" or "review_ready"
+
+
+@router.get("/api/usage/{session_id}")
+async def get_usage(session_id: str):
+    """Tokens and estimated cost this session has used so far."""
+    if session_id not in _get_sessions():
+        raise HTTPException(404, "Session not found")
+    t = _usage.get(session_id)
+    return t.summary() if t else {"total_tokens": 0, "cost_usd_estimate": 0, "stages": {}}
 
 
 @router.post("/api/rewind/{session_id}")
@@ -797,6 +846,7 @@ async def confirm_index(session_id: str, body: ConfirmIndexRequest, background_t
         categories=categories,
         article_order=article_order,
     )
+    _record_label("index_final", {"placement": _placement_of(session.classification)})
 
     background_tasks.add_task(_finalize_task, session_id)
     return {"status": "finalizing"}
