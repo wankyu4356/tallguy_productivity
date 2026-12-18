@@ -401,3 +401,71 @@ def test_the_unattended_retry_keeps_the_first_pass_if_the_browser_will_not_come_
     monkeypatch.setattr(runner, "_do_crawl", crawl)
     arts, rep = asyncio.run(runner._crawl_with_retry(SimpleNamespace(browser=Browser()), D_FROM, D_TO))
     assert len(arts) == 2 and rep["browser_lost"]
+
+
+def test_a_closed_tab_that_first_shows_an_empty_url_is_still_recovered(monkeypatch, site):
+    """Seen with real Edge: right after the tab closed, the next URL read came
+    back empty instead of failing, and the list was given up (AttributeError)."""
+
+    class Blank(FakeDriver):
+        blank_once = False
+
+        @property
+        def current_url(self):
+            if self.blank_once:
+                self.blank_once = False
+                return None
+            return super().current_url
+
+    driver = Blank({"main": THEBELL, "popup": THEBELL})
+    calls = []
+
+    def read(driver_, label, *a, **k):
+        calls.append(label)
+        if label == "Industry - 에너지" and calls.count(label) == 1:
+            driver_.close_window()
+            driver_.blank_once = True
+            driver_.current_url.lower()      # what _crawl_current_page does first
+        return _articles(label, 3)
+
+    monkeypatch.setattr(crawler, "_crawl_section_sync", read)
+    report: dict = {}
+    got = _run(SimpleNamespace(driver=driver), report)
+    assert calls.count("Industry - 에너지") == 2
+    assert len(got) == 12 and report["failed"] == []
+
+
+def test_a_page_error_in_a_live_window_is_not_mistaken_for_a_closed_one(monkeypatch, site):
+    def read(driver_, label, *a, **k):
+        if label == "Industry - 제조":
+            raise ValueError("unexpected markup")
+        return _articles(label, 3)
+
+    monkeypatch.setattr(crawler, "_crawl_section_sync", read)
+    report: dict = {}
+    got = _run(SimpleNamespace(driver=FakeDriver()), report)
+    assert report["failed"] == ["Industry - 제조"] and len(got) == 9
+
+
+# --- the 운송 list (Code=0404) is not a 404 page ---------------------------------
+
+class _Page:
+    def __init__(self, url, title="더벨 - 뉴스 목록", source="<html><head></head>", body="기사 목록 " * 20):
+        self.current_url, self.title, self.page_source, self._body = url, title, source, body
+
+    def find_element(self, *_):
+        return SimpleNamespace(text=self._body)
+
+
+@pytest.mark.parametrize("page, is_error", [
+    (_Page("https://www.thebell.co.kr/front/NewsList.asp?Code=0404"), False),
+    (_Page("https://www.thebell.co.kr/front/NewsList.asp?Code=0403",
+           source="<script src='/js/app.3fa404c1.js?v=20240404'></script>"), False),
+    (_Page("https://www.thebell.co.kr/free/content/newsview.asp?key=202612171404310"), False),
+    (_Page("https://www.thebell.co.kr/404.html", title="404 Not Found"), True),
+    (_Page("https://www.thebell.co.kr/x", title="404"), True),
+    (_Page("https://www.thebell.co.kr/x", source="<p>요청하신 페이지를 찾을 수 없습니다</p>"), True),
+    (_Page("https://www.thebell.co.kr/front/NewsList.asp?Code=0402", body=""), True),
+])
+def test_error_page_check(page, is_error):
+    assert crawler._is_error_page(page) is is_error

@@ -7,6 +7,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -413,19 +414,16 @@ def _ensure_live_window(driver) -> None:
     every subsequent call raises NoSuchWindowException and the wait loop spins
     until it times out. Switching back to a surviving handle recovers instead.
     """
-    try:
-        driver.current_url
+    if _alive(driver):
         return
-    except Exception:
-        pass
     for handle in _window_handles(driver):
         try:
             driver.switch_to.window(handle)
-            driver.current_url
-            logger.info(f"[브라우저] 닫힌 창에서 복구 | handle={handle[:12]}")
-            return
         except Exception:
             continue
+        if _alive(driver):
+            logger.info(f"[브라우저] 닫힌 창에서 복구 | handle={handle[:12]}")
+            return
 
 
 # What WebDriver says when the window, or the whole browser, is no longer there.
@@ -449,9 +447,10 @@ def window_gone(exc: BaseException) -> bool:
 
 
 def _alive(driver) -> bool:
+    """Does the focused window answer? Right after a tab is closed, EdgeDriver
+    can hand back no URL at all instead of an error — that is not alive either."""
     try:
-        driver.current_url
-        return True
+        return bool(driver.current_url)
     except Exception:
         return False
 
@@ -603,10 +602,20 @@ def _wait_for_login(
     return False
 
 
+# "404" only counts on its own: inside a longer number or a hash it is not an
+# error code (Code=0404 is the 운송 list; article keys and asset hashes too).
+_STATUS_404 = re.compile(r"(?<![0-9a-z])404(?![0-9a-z])")
+
+
 def _is_error_page(driver) -> bool:
-    """Check whether the current page is a 404 or error page."""
+    """Check whether the current page is a 404 or error page.
+
+    The URL's query string is not looked at: it holds the list code, and the
+    운송 list (Code=0404) used to count as a 404 page every time.
+    """
     page_text = driver.page_source[:3000].lower()
     current_url = driver.current_url.lower()
+    url_path = urllib.parse.urlsplit(current_url).path
 
     title = driver.title.lower() if driver.title else ""
 
@@ -616,15 +625,18 @@ def _is_error_page(driver) -> bool:
         "페이지를 찾을 수",
         "존재하지 않는 페이지",
         "요청하신 페이지",
-        "404",
         "not found",
         "page not found",
         "error page",
     ]
 
     for indicator in error_indicators:
-        if indicator in page_text or indicator in title or indicator in current_url:
+        if indicator in page_text or indicator in title or indicator in url_path:
             logger.warning(f"에러 페이지 감지 | url={current_url} | title={driver.title} | match='{indicator}'")
+            return True
+    for where, text in (("page", page_text), ("title", title), ("url", url_path)):
+        if _STATUS_404.search(text):
+            logger.warning(f"에러 페이지 감지 | url={current_url} | title={driver.title} | match='404' in {where}")
             return True
 
     try:
@@ -2048,7 +2060,7 @@ async def crawl_all_categories(
             nonlocal driver, reopened
             if recover_window(driver):
                 logger.warning(f"{stage} 닫힌 창 대신 남은 창/새 탭으로 계속 | section={label}")
-                say(f"브라우저 창이 닫혀 새 탭에서 '{label}'부터 이어서 읽습니다")
+                say(f"브라우저 창이 닫혀 다른 창에서 '{label}'부터 이어서 읽습니다")
                 return True
             reopen = getattr(context, "reopen_sync", None)
             if reopened or relogin is None or reopen is None:
@@ -2102,7 +2114,9 @@ async def crawl_all_categories(
                     raise NoSuchWindowException("window closed while reading the list")
             except Exception as e:
                 elapsed_s = time.time() - t_section
-                if not window_gone(e):
+                # Whatever the error says, a window that no longer answers is
+                # the cause (a closed tab can first surface as an empty URL).
+                if not window_gone(e) and _alive(driver):
                     error_msg = f"섹션 크롤링 예외: {type(e).__name__}: {str(e)[:200]}"
                     section_results.append((label, code, 0, elapsed_s, error_msg))
                     logger.error(f"{stage} {error_msg} | elapsed={elapsed_s:.1f}s", exc_info=True)
