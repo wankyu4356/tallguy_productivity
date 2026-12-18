@@ -61,19 +61,19 @@ if not exist "%REPO%.venv\Scripts\python.exe" (
 set "VENV_PY=%REPO%.venv\Scripts\python.exe"
 echo.
 
-REM ---- 3. 빌드 도구 설치 (앱 의존성 + PyInstaller + PyArmor) ------------
+REM ---- 3. 빌드 도구 설치 (앱 의존성 + PyInstaller) ---------------------
 echo [3/4] 빌드 도구 설치 중... ^(처음엔 몇 분 걸립니다^)
 "%VENV_PY%" -m pip install --upgrade pip >nul 2>&1
 "%VENV_PY%" -m pip install -r "%REPO%requirements.txt"
 if errorlevel 1 ( echo [문제] 의존성 설치 실패. 인터넷 확인. & pause & exit /b 1 )
-"%VENV_PY%" -m pip install "pyinstaller>=6.0" pyarmor pillow
+"%VENV_PY%" -m pip install "pyinstaller>=6.0" pillow
 if errorlevel 1 ( echo [문제] 빌드 도구 설치 실패. & pause & exit /b 1 )
 echo.
 
-REM ---- 4. 빌드 (난독화 + 하드닝) ---------------------------------------
+REM ---- 4. 빌드 (하드닝: 소스 없이 바이트코드만) ------------------------
 echo [4/4] 실행 파일 빌드 중... ^(수 분 소요, 창을 닫지 마세요^)
 echo.
-"%VENV_PY%" "%REPO%build_exe.py" --clean --obfuscate --allow-trial
+"%VENV_PY%" "%REPO%build_exe.py" --clean
 if errorlevel 1 (
     echo.
     echo [문제] 빌드에 실패했습니다. 위 메시지를 확인하세요.

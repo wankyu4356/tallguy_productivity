@@ -31,8 +31,8 @@ browser_profile/    # Edge 로그인 상태 (팝업 '허용'을 기억)
 
 **`빌드.bat` 을 더블클릭하세요.** Python만 깔려 있으면 나머지는 자동입니다:
 
-1. 최신 코드 받기 → 가상환경 → 빌드 도구(PyInstaller·PyArmor) 설치
-2. 난독화(체험판) + 하드닝으로 빌드
+1. 최신 코드 받기 → 가상환경 → 빌드 도구(PyInstaller) 설치
+2. 하드닝 빌드 (소스 없이 바이트코드만)
 3. 끝나면 `dist` 폴더가 열리고 그 안에 `TheBellNewsClipper.exe` 가 있습니다
 
 ⚠️ **Windows용 exe는 반드시 Windows에서 빌드해야 합니다.** PyInstaller는 크로스컴파일을 지원하지 않아, Mac/Linux에서 만든 파일은 Windows에서 실행되지 않습니다.
@@ -59,24 +59,7 @@ python build_exe.py --onedir   # 폴더 형태 (실행이 더 빠름)
 
 이것으로 "exe를 열어 코드를 그대로 읽는" 것은 막힙니다. 실제로 표준 도구(pyinstxtractor + decompyle3)로 뜯어보면 소스는 0개, 바이트코드만 나오고 그마저도 Python 3.11 디컴파일은 실패합니다.
 
-다만 **순수 파이썬은 완벽한 역공학 방지가 불가능합니다.** 결정적인 사람은 바이트코드 수준의 로직을 근사 복원할 수 있습니다. 상용 수준의 난독화가 필요하면:
-
-```bash
-pip install pyarmor
-pyarmor reg <구입한_라이선스>     # 체험판은 배포 불가
-python build_exe.py --obfuscate
-```
-
-PyArmor는 코드를 네이티브 런타임(.so/.pyd)으로 감싸 바이트코드 복원을 실질적으로 차단합니다. 정식 라이선스면 `app` 패키지 전체를 난독화할 수 있습니다.
-
-**체험판으로 테스트** (배포 금지, 개인용):
-
-```bash
-pip install pyarmor
-python build_exe.py --obfuscate --allow-trial
-```
-
-체험판은 누적 ~40KB 코드 한도가 있어 전체는 난독화하지 못합니다. 그래서 `build_exe.py`의 `OBF_FILES`는 기본적으로 **핵심 IP인 `llm_classifier.py`(분류 프롬프트·로직)만** 난독화하고, 나머지는 하드닝 바이트코드로 둡니다. 정식 라이선스를 등록하면 이 목록을 패키지 전체로 넓히면 됩니다. 배포용은 `--allow-trial` 없이 정식 라이선스로 빌드하세요.
+다만 **순수 파이썬은 완벽한 역공학 방지가 불가능합니다.** 결정적인 사람은 바이트코드 수준의 로직을 근사 복원할 수 있습니다.
 
 ---
 

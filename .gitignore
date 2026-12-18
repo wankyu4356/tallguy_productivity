@@ -16,3 +16,6 @@ eval/
 logs/
 archive/
 state/
+# PyInstaller writes this when run without our spec
+/TheBellNewsClipper.spec
+pyarmor.bug.log

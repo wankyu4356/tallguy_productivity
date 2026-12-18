@@ -12,8 +12,7 @@ Hardened so the shipped binary does not carry readable Python source:
 * strip=True removes symbols from the bundled shared libraries.
 
 This stops "open the exe and read the code". It does NOT make the program
-un-reverse-engineerable — nothing pure-Python can. For real obfuscation build
-with:  python build_exe.py --obfuscate  (requires a PyArmor license).
+un-reverse-engineerable — nothing pure-Python can.
 
 Build with:  python build_exe.py       (or: pyinstaller thebell_clipper.spec)
 """
@@ -50,7 +49,7 @@ hiddenimports = [
     "app.auto.cli", "app.auto.runner", "app.auto.state", "app.auto.gates",
     "app.auto.notify", "app.auto.deliver", "app.auto.preflight", "app.auto.schedule",
     "app.utils.secrets", "app.services.outputs", "app.services.learned",
-    "app.services.eval_store", "app.services.llm_usage",
+    "app.services.eval_store", "app.services.llm_usage", "app.services.prompts",
     # selenium >= 4.28 resolves webdriver.Edge lazily through importlib, so
     # these never show up in the import graph. Named explicitly so a failure
     # of collect_submodules below can't silently drop the browser.
