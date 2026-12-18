@@ -34,6 +34,19 @@ RECOMMEND_CONCURRENCY = 6
 # Small batches on purpose: they run in parallel, and a failed one costs less.
 RECOMMEND_BATCH_SIZE = 20
 RECOMMEND_RETRY_WAIT = 2.0     # seconds before failed batches get their second try
+# Second look: articles the first pass left out although their title or summary
+# carries one of these words are judged once more, on their own, with the
+# instruction that missing one is worse than picking one too many.
+SECOND_LOOK_CORE = (
+    "회생", "법정관리", "워크아웃", "파산", "부도", "부실", "구조조정", "NPL", "부실채권",
+    "연체율", "기촉법", "채무자회생", "도산", "출자전환", "채권단", "자율협약", "경영정상화",
+    "PF", "브릿지론", "책임준공", "캠코", "자산관리공사", "구조혁신펀드", "기업구조혁신",
+)
+SECOND_LOOK_DEAL = (
+    "경영권 매각", "매각 주관", "우선협상", "예비입찰", "본입찰", "원매자", "인수 후보",
+    "인수전", "매물", "매각 추진", "투자금 회수", "엑시트",
+)
+SECOND_LOOK_MAX = 40
 
 # Optional request features a model or SDK may not take (effort, structured
 # output). Learned per model at the first rejection, so one refusal doesn't
@@ -131,15 +144,24 @@ _FAILED_REASON = "자동 추천 실패 - 수동 선택 필요"
 
 
 def _recommend_prompt(numbered: list[tuple[int, ArticleInfo]], total: int,
-                      max_count: int | None) -> str:
+                      max_count: int | None, flags: dict[str, str] | None = None,
+                      second_look: bool = False) -> str:
+    flags = flags or {}
     lines = "\n".join(
-        f"[{n}] {a.title} | {a.subcategory} | {a.summary or '요약 없음'}" for n, a in numbered)
+        f"[{n}] {a.title} | {a.subcategory} | {a.summary or '요약 없음'}"
+        + (f" [관심: {flags[a.id]}]" if a.id in flags else "") for n, a in numbered)
     target = ""
     if max_count:
-        target = (f"\n참고: 전체 {total}건 중 약 {max_count}건이 최종 선정됩니다. "
-                  "이 묶음에서 몇 건을 고를지는 정해져 있지 않습니다. 기준에 맞는 기사만 고르세요.")
-    return f"""아래 기사 중 유암코 업무에 쓸 기사만 골라 점수를 매겨 주세요.
-3 = 반드시 포함, 2 = 포함 권장. 그보다 낮은 기사는 출력하지 마세요.{target}
+        target = (f"\n참고: 전체 {total}건 중 약 {max_count}건을 최종으로 씁니다. 개수는 프로그램이 "
+                  "점수 순으로 맞추니, 몇 건을 고를지 신경 쓰지 말고 점수만 정확히 매기세요.")
+    if second_look:
+        head = ("아래 기사는 1차 선별에서 빠졌지만 유암코 업무와 닿는 말이 들어 있습니다.\n"
+                "놓치면 안 되는 기사가 섞여 있을 수 있으니 한 건씩 다시 보고 점수를 매겨 주세요.")
+    else:
+        head = "아래 기사 중 유암코 업무에 쓸 기사를 골라 점수를 매겨 주세요."
+    return f"""{head}
+3 = 반드시 포함, 2 = 포함 권장, 1 = 관련은 있음(개수를 채울 때 씀). 그보다 낮은 기사는 출력하지 마세요.
+2와 1 사이에서 애매하면 2를 주세요. 빠뜨리는 것이 하나 더 고르는 것보다 나쁩니다.{target}
 
 기사 목록:
 {lines}
@@ -148,7 +170,7 @@ JSON으로만 답하세요: {{"picks":[{{"n":기사번호,"s":점수,"r":"이유
 
 
 def _parse_picks(text: str, numbered: list[tuple[int, ArticleInfo]]) -> dict[str, tuple[int, str]] | None:
-    """{article_id: (score, reason)} or None if the reply can't be read."""
+    """{article_id: (score 1-3, reason)} or None if the reply can't be read."""
     raw = _extract_json(text)
     if not raw:
         return None
@@ -166,9 +188,63 @@ def _parse_picks(text: str, numbered: list[tuple[int, ArticleInfo]]) -> dict[str
             score = int(p.get("s", 2))
         except (KeyError, TypeError, ValueError):
             continue
-        if a is not None and score >= 2:
+        if a is not None and score >= 1:
             out[a.id] = (min(score, 3), str(p.get("r", ""))[:60])
     return out
+
+
+def _second_look_terms() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(restructuring words, deal words), the team's own topic search words added."""
+    core, deal = list(SECOND_LOOK_CORE), list(SECOND_LOOK_DEAL)
+    try:
+        from app.services import watchlist
+        data = watchlist.load() or {}
+        for code, groups in (data.get("hints") or {}).items():
+            for h in groups:
+                (deal if code == "sale_market" else core).extend(t for t in h.get("terms", []) if len(t) >= 2)
+    except Exception as e:      # advisory only
+        logger.debug(f"검색어 불러오기 실패: {e}")
+    return tuple(dict.fromkeys(core)), tuple(dict.fromkeys(deal))
+
+
+def _second_look(articles: list[ArticleInfo], scores: dict[str, tuple[int, str]],
+                 skip: set[str]) -> list[ArticleInfo]:
+    """Articles the first pass dropped (or only put in reserve) whose text has
+    a word that usually means UAMCO cares — restructuring words first."""
+    core, deal = _second_look_terms()
+    ranked = []
+    for i, a in enumerate(articles):
+        if a.id in skip or scores.get(a.id, (0, ""))[0] >= 2:
+            continue
+        text = f"{a.title} {a.summary or ''}"
+        if any(w in text for w in core):
+            ranked.append((0, i, a))
+        elif any(w in text for w in deal):
+            ranked.append((1, i, a))
+    ranked.sort()
+    return [a for _, _, a in ranked[:SECOND_LOOK_MAX]]
+
+
+def _choose(articles: list[ArticleInfo], scores: dict[str, tuple[int, str]],
+            locked: dict[str, tuple[int, str]], max_count: int | None) -> list[str]:
+    """The final picks, best first. Locked ones (UAMCO and listed companies)
+    are always in. Without a count: everything scored 2 or 3. With one: the
+    best up to about that many — topped up with the 1s when short."""
+    order = {a.id: i for i, a in enumerate(articles)}
+    merged = dict(scores)
+    for aid, (score, reason) in locked.items():
+        if merged.get(aid, (0, ""))[0] < score:
+            merged[aid] = (score, reason)
+    rank = sorted(merged, key=lambda aid: (aid not in locked, -merged[aid][0], order[aid]))
+    if not max_count:
+        return [aid for aid in rank if aid in locked or merged[aid][0] >= 2]
+    chosen = [aid for aid in rank if aid in locked]
+    for aid in rank:
+        if len(chosen) >= max_count:
+            break
+        if aid not in locked:
+            chosen.append(aid)
+    return chosen
 
 
 async def _run_batch_api(client, model: str, requests: list[dict],
@@ -211,9 +287,15 @@ async def recommend_articles(
 ) -> list[ArticleRecommendation]:
     """Pick the articles worth clipping.
 
+    Recall comes first: an article that names UAMCO or a company on the team's
+    watchlist is always kept; the model scores the rest 3/2/1; articles it
+    passed over that still carry restructuring or deal words get a second,
+    separate look. The final count is chosen here, across all batches.
+
     Args:
         articles: Articles to evaluate.
-        max_count: If given, keep at most about this many (best scores first).
+        max_count: If given, keep about this many (best scores first; the
+            watchlist articles are kept even beyond it).
         on_step: Called as (done, total, message) as batches complete.
         use_batch: Send through the Batches API (unattended runs only).
     """
@@ -228,21 +310,32 @@ async def recommend_articles(
     total_batches = len(batches)
     started = time.monotonic()
     toc = taxonomy.current()
+    try:
+        from app.services import watchlist
+        locked = watchlist.must_picks(articles)
+    except Exception as e:      # the model still reads the list; never stop a run for this
+        logger.warning(f"관심 목록 대조 실패: {e}")
+        locked = {}
+    flags = {aid: reason for aid, (_, reason) in locked.items()}
     system = _cached_system(recommend_system_prompt(toc) + _watchlist(toc) + _learned("recommend"))
-    base = lambda nb: dict(   # noqa: E731
+    base = lambda nb, second=False: dict(   # noqa: E731
         model=model, max_tokens=2048, system=system,
-        messages=[{"role": "user", "content": _recommend_prompt(nb, len(articles), max_count)}])
+        messages=[{"role": "user", "content": _recommend_prompt(
+            nb, len(articles), max_count, flags, second_look=second)}])
 
     scores: dict[str, tuple[int, str]] = {}
     failed_batches: list[tuple[int, list]] = []
 
-    def absorb(batch_no: int, nb, text: str | None) -> None:
+    def absorb(batch_no, nb, text: str | None, second: bool = False) -> None:
         picks = _parse_picks(text, nb) if text is not None else None
         if picks is None:
             logger.warning(f"Recommend batch {batch_no}/{total_batches}: 응답 해석 실패")
-            failed_batches.append((batch_no, nb))
-        else:
-            scores.update(picks)
+            if not second:      # a failed second look just leaves the first verdict
+                failed_batches.append((batch_no, nb))
+            return
+        for aid, pick in picks.items():         # a second look only ever raises a score
+            if pick[0] > scores.get(aid, (0, ""))[0]:
+                scores[aid] = pick
 
     if on_step:
         on_step(0, total_batches,
@@ -269,24 +362,26 @@ async def recommend_articles(
     sem = asyncio.Semaphore(RECOMMEND_CONCURRENCY)
     done_count = total_batches - len(pending)
 
-    async def run_live(batch_no: int, nb) -> None:
+    async def run_live(batch_no: int, nb, second: bool = False) -> None:
         nonlocal done_count
         async with sem:
             t0 = time.monotonic()
             try:
                 response = await _call_llm(client, "recommend", effort="low",
-                                           schema=_RECOMMEND_SCHEMA, **base(nb))
-                absorb(batch_no, nb, _text_of(response))
-                logger.info(f"Recommend batch {batch_no}/{total_batches} "
+                                           schema=_RECOMMEND_SCHEMA, **base(nb, second))
+                absorb(batch_no, nb, _text_of(response), second)
+                logger.info(f"Recommend {'다시 보기 ' if second else ''}batch {batch_no}/{total_batches} "
                             f"({time.monotonic() - t0:.1f}s)")
             except TokenBudgetExceeded:
                 raise
             except Exception as e:
                 logger.error(f"Recommend batch {batch_no}/{total_batches} failed: {e}", exc_info=True)
-                failed_batches.append((batch_no, nb))
-        done_count += 1
-        if on_step:
-            on_step(done_count, total_batches, f"{done_count}/{total_batches}번째 묶음 완료")
+                if not second:
+                    failed_batches.append((batch_no, nb))
+        if not second:
+            done_count += 1
+            if on_step:
+                on_step(done_count, total_batches, f"{done_count}/{total_batches}번째 묶음 완료")
 
     await asyncio.gather(*(run_live(no, nb) for no, nb in pending))
     if failed_batches:
@@ -299,12 +394,27 @@ async def recommend_articles(
         await asyncio.gather(*(run_live(no, nb) for no, nb in retry))
     failed_ids = {a.id for _, nb in failed_batches for _, a in nb}
 
-    # Choose across the whole day's articles, best scores first.
-    order = {a.id: i for i, a in numbered_all}
-    chosen = sorted(scores, key=lambda aid: (-scores[aid][0], order[aid]))
-    if max_count and len(chosen) > max_count:
-        chosen = chosen[:max_count]
+    # Second look at what the first pass passed over.
+    again = _second_look(articles, scores, skip=failed_ids | set(locked))
+    rescued: set[str] = set()
+    if again:
+        if on_step:
+            on_step(total_batches, total_batches, f"빠진 기사 {len(again)}개 다시 보는 중")
+        before = {aid: v[0] for aid, v in scores.items()}
+        again_ids = {a.id for a in again}
+        numbered_again = [(n, a) for n, a in numbered_all if a.id in again_ids]
+        groups = [numbered_again[i:i + size] for i in range(0, len(numbered_again), size)]
+        await asyncio.gather(*(run_live(f"R{i}", nb, second=True)
+                               for i, nb in enumerate(groups, start=1)))
+        rescued = {a.id for a in again
+                   if scores.get(a.id, (0, ""))[0] >= 2 and before.get(a.id, 0) < 2}
+        logger.info(f"Recommend 다시 보기: {len(again)}개 중 {len(rescued)}개 추가")
+
+    chosen = _choose(articles, {k: v for k, v in scores.items() if k not in failed_ids},
+                     {k: v for k, v in locked.items() if k not in failed_ids}, max_count)
     chosen_set = set(chosen)
+    reason_of = {**scores, **{k: v for k, v in locked.items()
+                              if v[0] >= scores.get(k, (0, ""))[0]}}
 
     recs = []
     for a in articles:
@@ -314,9 +424,10 @@ async def recommend_articles(
         else:
             recs.append(ArticleRecommendation(
                 article_id=a.id, recommended=a.id in chosen_set,
-                reason=scores[a.id][1] if a.id in chosen_set else ""))
+                reason=reason_of[a.id][1] if a.id in chosen_set else ""))
     logger.info(
-        f"Recommend done: {len(chosen_set)}/{len(articles)} picked, "
+        f"Recommend done: {len(chosen_set)}/{len(articles)} picked "
+        f"(관심 목록 {len(set(locked) & chosen_set)}, 다시 보기 {len(rescued & chosen_set)}), "
         f"{len(failed_ids)} failed, {total_batches} batches in {time.monotonic() - started:.1f}s"
     )
     _save_eval("recommend", {
@@ -325,6 +436,7 @@ async def recommend_articles(
         "articles": [{"id": a.id, "title": a.title, "section": a.subcategory,
                       "summary": a.summary} for a in articles],
         "picked": sorted(chosen_set), "scores": {k: v[0] for k, v in scores.items()},
+        "locked": sorted(locked), "rescued": sorted(rescued),
         "failed": sorted(failed_ids),
     })
     return recs

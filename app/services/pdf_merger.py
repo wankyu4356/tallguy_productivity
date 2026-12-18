@@ -15,11 +15,12 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Flowable, HRFlowable,
 )
-from reportlab.lib.colors import HexColor, black
 
 import re as _re
 
 from app.models.schemas import ClassifiedOutput, ArticleWithContent
+from app.services import report_cover, report_fonts
+from app.services.report_cover import CLAY_TEXT_HEX, INK, INK_2, INK_3, LEADER
 from app.utils.logging import get_logger
 from app.utils.paths import resource_path
 
@@ -106,11 +107,12 @@ class _TOCLine(Flowable):
 
     def __init__(self, title: str, page_num: int, font_name: str,
                  font_size: float = 10, article_id: str | None = None,
-                 target_page: int | None = None):
+                 target_page: int | None = None, num_font: str | None = None):
         Flowable.__init__(self)
         self.title = title
         self.page_num = page_num
         self.font_name = font_name
+        self.num_font = num_font or font_name
         self.font_size = font_size
         self.article_id = article_id
         self.target_page = target_page
@@ -128,17 +130,14 @@ class _TOCLine(Flowable):
         fs = self.font_size
         fn = self.font_name
 
-        c.setFont(fn, fs)
-
         # Measure page number width
         page_str = str(self.page_num)
-        page_w = c.stringWidth(page_str, fn, fs)
+        page_w = c.stringWidth(page_str, self.num_font, fs)
 
-        # Reserve space: page number + minimum dot leader area
-        dot = "\u00B7"  # middle dot (·)
-        dot_unit_w = c.stringWidth(dot + " ", fn, fs)
-        min_dots_w = dot_unit_w * 5  # at least 5 dots
-        max_title_w = self.width - page_w - min_dots_w - 8  # 8px padding
+        # Reserve space: page number + minimum leader length
+        dot_gap = 3.2
+        min_dots_w = dot_gap * 5  # at least 5 dots
+        max_title_w = self.width - page_w - min_dots_w - 12
 
         # Truncate title if it exceeds max width
         title = self.title
@@ -150,20 +149,24 @@ class _TOCLine(Flowable):
             title = title.rstrip() + ellipsis
             title_w = c.stringWidth(title, fn, fs)
 
-        # Draw title (left-aligned)
+        # Title left, page number right (in the serif)
+        c.setFillColor(INK)
+        c.setFont(fn, fs)
         c.drawString(0, 2, title)
-
-        # Draw page number (right-aligned)
+        c.setFont(self.num_font, fs)
         c.drawRightString(self.width, 2, page_str)
 
-        # Fill the gap with dots
-        gap_start = title_w + 4
-        gap_end = self.width - page_w - 4
-
-        if gap_end > gap_start and dot_unit_w > 0:
-            num_dots = int((gap_end - gap_start) / dot_unit_w)
-            dots = (dot + " ") * num_dots
-            c.drawString(gap_start, 2, dots)
+        # Round dots between them: near-zero dashes with round caps
+        gap_start = title_w + 6
+        gap_end = self.width - page_w - 6
+        if gap_end - gap_start > dot_gap:
+            c.saveState()
+            c.setStrokeColor(LEADER)
+            c.setLineWidth(1.0)
+            c.setLineCap(1)
+            c.setDash([0.01, dot_gap])
+            c.line(gap_start, 2 + fs * 0.08, gap_end, 2 + fs * 0.08)
+            c.restoreState()
 
 
 class _TOCDocTemplate(SimpleDocTemplate):
@@ -198,6 +201,9 @@ def _build_index_pdf(
     ordered_articles: list[ArticleWithContent],
     page_offsets: dict[str, int],
     classification: ClassifiedOutput | None = None,
+    *,
+    date_str: str | None = None,
+    paper: bool = False,
 ) -> tuple[bytes, list[dict]]:
     """Generate a TOC with category section headers.
 
@@ -215,36 +221,41 @@ def _build_index_pdf(
           해당 기사 없음
         ...
 
+    With date_str set, every page gets a running head (UAMCO CI, title,
+    date) and, with paper, the paper-coloured background.
+
     Returns (pdf_bytes, toc_link_info).
     """
     buf = io.BytesIO()
     font_name, font_name_bold = _register_fonts()
+    F = report_fonts.get()
 
     doc = _TOCDocTemplate(
         buf,
         pagesize=A4,
         leftMargin=_LEFT_MARGIN,
         rightMargin=_RIGHT_MARGIN,
-        topMargin=25 * mm,
+        topMargin=(32 if date_str is not None else 25) * mm,
         bottomMargin=20 * mm,
     )
 
-    # --- Styles ---
+    # --- Styles: sans text, serif numbers, one clay accent ---
     title_style = ParagraphStyle(
         "TOC_Title",
         fontName=font_name_bold,
-        fontSize=16,
-        leading=20,
-        alignment=1,  # center
-        spaceAfter=4 * mm,
+        fontSize=19,
+        leading=24,
+        spaceAfter=3 * mm,
+        textColor=INK,
     )
     cat_style = ParagraphStyle(
         "TOC_Category",
         fontName=font_name_bold,
         fontSize=12,
         leading=15,
-        spaceBefore=4 * mm,
-        spaceAfter=1.5 * mm,
+        spaceBefore=6 * mm,
+        spaceAfter=2 * mm,
+        textColor=INK,
     )
     subcat_style = ParagraphStyle(
         "TOC_Subcategory",
@@ -252,19 +263,19 @@ def _build_index_pdf(
         fontSize=10.5,
         leading=13,
         leftIndent=4 * mm,
-        spaceBefore=2 * mm,
-        spaceAfter=1 * mm,
-        textColor=black,
+        spaceBefore=2.5 * mm,
+        spaceAfter=1.2 * mm,
+        textColor=INK_2,
     )
     subitem_style = ParagraphStyle(
         "TOC_SubItem",
-        fontName=font_name_bold,
+        fontName=font_name,
         fontSize=10,
         leading=12,
         leftIndent=8 * mm,
         spaceBefore=1.5 * mm,
-        spaceAfter=0.5 * mm,
-        textColor=black,
+        spaceAfter=0.8 * mm,
+        textColor=INK_2,
     )
 
     empty_style = ParagraphStyle(
@@ -274,22 +285,18 @@ def _build_index_pdf(
         leading=12,
         leftIndent=4 * mm,
         spaceAfter=1 * mm,
-        textColor=HexColor("#8a8a8a"),
+        textColor=INK_3,
     )
 
     articles_map = {a.info.id: a for a in ordered_articles}
-    article_font_size = 11
+    article_font_size = 10.5
 
     elements: list = []
 
-    # Title: 콘텐츠
+    # Title: 콘텐츠, over a dark rule
     elements.append(Paragraph("콘텐츠", title_style))
-
-    # Horizontal rule
-    elements.append(HRFlowable(
-        width="100%", thickness=1, color=black,
-        spaceAfter=4 * mm, spaceBefore=2 * mm,
-    ))
+    elements.append(HRFlowable(width="100%", thickness=0.8, color=INK,
+                               spaceBefore=0, spaceAfter=1 * mm))
 
     def _add_article_entries(article_ids: list[str]):
         """Helper to add TOC lines for a list of article IDs."""
@@ -305,9 +312,10 @@ def _build_index_pdf(
                 font_size=article_font_size,
                 article_id=aid,
                 target_page=page_num,
+                num_font=F.text,
             )
             elements.append(entry)
-            elements.append(Spacer(1, 1.5 * mm))
+            elements.append(Spacer(1, 1.8 * mm))
 
     # Build with classification structure if available. Every category prints
     # (its number means the same thing each day); subcategories and items
@@ -318,9 +326,9 @@ def _build_index_pdf(
 
         for cat_idx, cat in enumerate(classification.categories, 1):
             # Category header: "1. 유암코와 매각 추진 피투자회사"
-            elements.append(
-                Paragraph(f"{cat_idx}. {xml_escape(cat.name)}", cat_style)
-            )
+            elements.append(Paragraph(
+                f'<font name="{F.text_medium}" color="{CLAY_TEXT_HEX}">{cat_idx}.</font>'
+                f'&nbsp;{xml_escape(cat.name)}', cat_style))
             subs = [sub for sub in cat.subcategories
                     if has(sub.articles) or any(has(si.articles) for si in sub.sub_items)]
             for sub_idx, sub in enumerate(subs):
@@ -347,12 +355,46 @@ def _build_index_pdf(
                 font_size=article_font_size,
                 article_id=a.info.id,
                 target_page=page_num,
+                num_font=F.text,
             )
             elements.append(entry)
-            elements.append(Spacer(1, 1.5 * mm))
+            elements.append(Spacer(1, 1.8 * mm))
 
-    doc.build(elements)
+    if date_str is not None:
+        paint = report_cover.toc_page_painter(date_str, paper)
+        doc.build(elements, onFirstPage=paint, onLaterPages=paint)
+    else:
+        doc.build(elements)
     return buf.getvalue(), doc.toc_entries
+
+
+def _numbered_index(
+    ordered_articles: list[ArticleWithContent],
+    page_counts: dict[str, int],
+    classification: ClassifiedOutput | None,
+    first_page: int,
+    **decor,
+) -> tuple[bytes, list[dict], int]:
+    """Build the contents with page numbers as the merged file will have them.
+
+    first_page is the page the contents start on (after the cover). The first
+    build finds how many pages the contents take; the second numbers the
+    articles that follow them. Returns (pdf_bytes, toc_entries, page_count).
+    """
+    def numbers(start: int) -> dict[str, int]:
+        offsets: dict[str, int] = {}
+        for a in ordered_articles:
+            pc = page_counts.get(a.info.id, 0)
+            if pc:
+                offsets[a.info.id] = start
+                start += pc
+        return offsets
+
+    draft, _ = _build_index_pdf(ordered_articles, numbers(first_page), classification, **decor)
+    index_pages = len(PdfReader(io.BytesIO(draft)).pages)
+    final, entries = _build_index_pdf(
+        ordered_articles, numbers(first_page + index_pages), classification, **decor)
+    return final, entries, index_pages
 
 
 # ---------------------------------------------------------------------------
@@ -522,8 +564,19 @@ def merge_pdfs(
     articles: list[ArticleWithContent],
     output_path: Path,
     on_progress: callable | None = None,
+    *,
+    date_str: str = "",
+    paper: bool = True,
+    cover: bool = True,
 ) -> Path:
-    """Merge individual article PDFs into a single file with index and bookmarks."""
+    """Merge individual article PDFs into one file: a cover, the contents
+    (with links), then the articles with bookmarks.
+
+    paper prints the whole report on Claude's ivory paper colour: the cover
+    and contents are drawn on it, the article pages get it laid over them in
+    Multiply mode. The article PDFs on disk (which also go into the ZIP) are
+    left white.
+    """
     articles_map = {a.info.id: a for a in articles if a.pdf_path}
     writer = PdfWriter()
 
@@ -600,46 +653,53 @@ def merge_pdfs(
     if on_progress and total_dropped:
         on_progress(f"빈 페이지 {total_dropped}개 제거됨")
 
-    # First pass: rough page offsets (without index pages)
-    page_offsets: dict[str, int] = {}
-    current_page = 1
-    for a in ordered_articles:
-        pc = article_page_counts.get(a.info.id, 0)
-        if pc:
-            page_offsets[a.info.id] = current_page
-            current_page += pc
-
-    # Generate index to determine its page count
+    # Contents first (numbered as if the cover is there), then the cover,
+    # which shows the total page count. Should the cover fail, the report is
+    # still made, without it and with the numbers redone.
     if on_progress:
         on_progress("인덱스 페이지 생성 중...")
-    index_pdf_bytes, _ = _build_index_pdf(
-        ordered_articles, page_offsets, classification,
-    )
-    index_page_count = len(PdfReader(io.BytesIO(index_pdf_bytes)).pages)
+    decor = {"date_str": date_str, "paper": paper}
+    cover_pages = 1 if cover else 0
+    index_pdf_bytes, toc_entries, index_page_count = _numbered_index(
+        ordered_articles, article_page_counts, classification, cover_pages + 1, **decor)
 
-    # Second pass: recalculate with index pages included
-    page_offsets_final: dict[str, int] = {}
-    current_page = index_page_count + 1
-    for a in ordered_articles:
-        pc = article_page_counts.get(a.info.id, 0)
-        if pc:
-            page_offsets_final[a.info.id] = current_page
-            current_page += pc
+    cover_pdf: bytes | None = None
+    if cover:
+        if on_progress:
+            on_progress("표지 그리는 중...")
+        try:
+            included = {a.info.id for a in ordered_articles}
+            cover_pdf = report_cover.render(report_cover.Cover(
+                date_str=date_str,
+                total=len(ordered_articles),
+                pages=cover_pages + index_page_count + sum(article_page_counts.values()),
+                sections=report_cover.sections(classification, included),
+                paper=paper,
+            ))
+            if len(PdfReader(io.BytesIO(cover_pdf)).pages) != cover_pages:
+                raise ValueError("표지가 한 쪽이 아닙니다")
+        except Exception as e:
+            logger.warning(f"표지를 만들지 못해 표지 없이 합본합니다: {type(e).__name__}: {e}")
+            cover_pdf = None
+            cover_pages = 0
+            index_pdf_bytes, toc_entries, index_page_count = _numbered_index(
+                ordered_articles, article_page_counts, classification, 1, **decor)
 
-    # Regenerate index with correct page numbers
-    index_pdf_bytes, toc_entries = _build_index_pdf(
-        ordered_articles, page_offsets_final, classification,
-    )
-    index_reader = PdfReader(io.BytesIO(index_pdf_bytes))
+    if cover_pdf:
+        for page in PdfReader(io.BytesIO(cover_pdf)).pages:
+            writer.add_page(page)
+        writer.add_outline_item(title="표지", page_number=0)
 
     # Add index pages
-    for page in index_reader.pages:
+    for page in PdfReader(io.BytesIO(index_pdf_bytes)).pages:
         writer.add_page(page)
+    writer.add_outline_item(title="목차", page_number=cover_pages)
 
     # Add article PDFs with bookmarks
     if on_progress:
         on_progress("PDF 합본 중...")
 
+    parchment = report_cover.Parchment() if paper else None
     article_first_page: dict[str, int] = {}
 
     for i, a in enumerate(ordered_articles):
@@ -649,11 +709,13 @@ def merge_pdfs(
             article_first_page[a.info.id] = first_page_idx
 
             # Junk pages were already stripped from the file above, so every
-            # page here is counted in article_page_counts / page_offsets_final.
+            # page here is counted in article_page_counts and the contents.
             for page in reader.pages:
-                writer.add_page(page)
+                added = writer.add_page(page)
+                if parchment:
+                    parchment.apply(added)
 
-            writer.add_outline_item(a.info.title, first_page_idx)
+            writer.add_outline_item(title=a.info.title, page_number=first_page_idx)
 
             if on_progress:
                 on_progress(f"PDF 합본: {i + 1}/{len(ordered_articles)}")
@@ -666,7 +728,7 @@ def merge_pdfs(
         dest_page_idx = article_first_page.get(aid)
         if dest_page_idx is None:
             continue
-        toc_page_idx = entry["page_idx"]
+        toc_page_idx = cover_pages + entry["page_idx"]
         try:
             rect = (
                 entry["x_left"],

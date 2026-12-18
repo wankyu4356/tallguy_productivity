@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.models.schemas import SessionState
-from app.routers import health, clipper, setup as setup_router
+from app.routers import health, clipper, report, setup as setup_router
 from app.services.browser import BrowserManager
 from app.utils.logging import setup_logging, get_logger
 from app.utils.paths import app_dir, resource_path
@@ -105,6 +105,7 @@ async def ping():
     return {"app": "TheBellNewsClipper", "pid": os.getpid()}
 
 app.include_router(setup_router.router)
+app.include_router(report.router)
 app.include_router(clipper.router)
 
 

@@ -47,8 +47,9 @@
             <p>유암코 업무(구조조정 · NPL · 피투자회사 · M&amp;A)에 쓸 기사를 골라 드립니다.</p>
             <div class="row">
                 <label for="max-count" class="field-label" style="margin: 0;">추천 개수</label>
-                <input type="number" id="max-count" min="1" max="{{ session.articles | length }}" placeholder="60">
-                <span class="hint">/ {{ session.articles | length }}개 · 비우면 AI가 정해요</span>
+                <input type="number" id="max-count" min="1" max="{{ session.articles | length }}" placeholder="AI"
+                       {% if default_count %}value="{{ [default_count, session.articles | length] | min }}"{% endif %}>
+                <span class="hint">/ {{ session.articles | length }}개 · 비우면 AI가 정해요{% if default_count %} · 기본값은 설정에서 바꿔요{% endif %}</span>
                 <span class="spacer"></span>
                 <button class="btn btn-primary" id="btn-recommend" onclick="requestRecommend()"><span data-pxi="sparkle"></span> AI 추천 받기</button>
             </div>

@@ -46,6 +46,10 @@ def recommend_gates(recs: list, selected_ids: list[str]) -> list[Gate]:
     n_failed = sum(1 for r in recs if r.failed)
     n = len(selected_ids)
     lo, hi = settings.GATE_MIN_SELECTED, settings.GATE_MAX_SELECTED
+    if settings.AUTO_MAX_COUNT:
+        # A chosen count above the usual ceiling must not hold every run; the
+        # margin leaves room for watchlist articles, which are always kept.
+        hi = max(hi, round(settings.AUTO_MAX_COUNT * 1.5))
     return [
         Gate("AI 추천 완료", n_failed == 0,
              "전체 기사 판단 완료" if not n_failed else f"{n_failed}건은 AI가 판단하지 못함"),

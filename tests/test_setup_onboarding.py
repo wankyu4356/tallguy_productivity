@@ -166,3 +166,59 @@ def test_login_answers_the_device_check_with_the_uploaded_key(monkeypatch):
     crawler._auto_login_sync(object())
     assert seen["replies"] == {"/INSTALL": "INSTALLED", "/GETCERTKEY": KEY}
     assert crawler.last_login["path"] == "file"
+
+
+# --- the file exactly as thebellCert.exe writes it ---------------------------
+# Write(F, #1 + key): a Chr(1) mark, the key, no line break. /GETCERTKEY serves
+# those bytes untouched, so the mark is part of what the login page receives.
+REAL_FILE = b"\x01" + KEY.encode()
+
+
+def test_parse_accepts_the_programs_own_file_and_keeps_its_mark():
+    info = device_key.parse(REAL_FILE)
+    assert info.key == KEY and info.usual_shape and info.marked
+    assert info.served == "\x01" + KEY and info.stored == "%01" + KEY
+    assert device_key.served(info.stored) == "\x01" + KEY
+    assert device_key.key_of(info.stored) == KEY
+    # Older stored values (a bare key) read back as they were.
+    assert device_key.served(KEY) == KEY and device_key.key_of(KEY) == KEY
+
+
+@pytest.mark.parametrize("data", [b"\x00" + KEY.encode(), b"\x02" + KEY.encode(),
+                                  b"\x01\x01" + KEY.encode(), b"\x01", b"\x01 "])
+def test_only_the_programs_mark_is_allowed_before_the_key(data):
+    with pytest.raises(ValueError):
+        device_key.parse(data)
+
+
+def test_uploading_the_real_file_stores_it_printably(env, monkeypatch):
+    _blank(monkeypatch)
+    client = TestClient(main.app)
+    r = client.post("/api/setup/device-key",
+                    files={"file": (device_key.FILE_NAME, REAL_FILE, "application/octet-stream")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] and body["set"] and body["issued"] == "2024-03-05" and body["notes"] == []
+    assert KEY not in r.text
+    assert settings.THEBELL_DEVICE_KEY == "%01" + KEY
+    assert f"THEBELL_DEVICE_KEY=%01{KEY}\n" in env.read_text()
+    assert "\x01" not in env.read_text()
+    page = client.get("/setup").text
+    assert KEY not in page and "2024-03-05" in page
+
+
+def test_login_replays_the_file_with_its_mark(monkeypatch):
+    monkeypatch.setattr(settings, "THEBELL_ID", "reader")
+    monkeypatch.setattr(settings, "THEBELL_PW", "pw")
+    monkeypatch.setattr(settings, "THEBELL_DEVICE_KEY", "%01" + KEY)
+    monkeypatch.setattr(crawler, "_load_login_page", lambda d: None)
+    seen = {}
+
+    def fake_site_login(driver, user_id, password, replies):
+        seen["replies"] = replies
+        return False, None
+
+    monkeypatch.setattr(crawler, "_run_site_login", fake_site_login)
+    monkeypatch.setattr(crawler, "_find_login_form_and_fill", lambda *a: False)
+    crawler._auto_login_sync(object())
+    assert seen["replies"] == {"/INSTALL": "INSTALLED", "/GETCERTKEY": "\x01" + KEY}

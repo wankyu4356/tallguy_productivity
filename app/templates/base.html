@@ -9,7 +9,7 @@
     <link rel="preload" href="/static/fonts/galmuri/Galmuri11.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="/static/fonts/galmuri/Galmuri11-Bold.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="/static/fonts/galmuri/Galmuri14.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="/static/css/style.css?v=20261218e">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261218g">
     <script>
         /* The splash plays once per browser session, and never with reduced motion. */
         try {
@@ -36,7 +36,9 @@
     {% set here = request.url.path %}
     <header class="topbar">
         <nav aria-label="주 메뉴">
-            <a href="/" class="brand" aria-label="더벨 News Clipper 홈">
+            <a href="/" class="brand" aria-label="유암코 · 더벨 News Clipper 홈">
+                <img class="brand-ci" src="/static/img/uamco-ci.png" alt="UAMCO 연합자산관리" width="89" height="26">
+                <span class="brand-sep" aria-hidden="true"></span>
                 <img src="/static/img/thebell-logo.png" alt="thebell">
                 <span class="brand-name">NEWS CLIPPER</span>
                 <span class="brand-tag">Daily Clipping</span>
@@ -44,7 +46,8 @@
             <div class="nav-right">
                 <a href="/" class="nav-link{{ ' is-here' if here == '/' }}"{% if here == '/' %} aria-current="page"{% endif %}>홈</a>
                 <a href="/setup" class="nav-link{{ ' is-here' if here.startswith('/setup') }}"{% if here.startswith('/setup') %} aria-current="page"{% endif %}>설정</a>
-                <a href="/health" target="_blank" rel="noopener" class="nav-link">환경 점검</a>
+                <a href="/check" class="nav-link{{ ' is-here' if here == '/check' }}"{% if here == '/check' %} aria-current="page"{% endif %}>환경 점검</a>
+                <a href="/report" class="nav-link{{ ' is-here' if here == '/report' }}"{% if here == '/report' %} aria-current="page"{% endif %}>버그 신고</a>
             </div>
         </nav>
     </header>
@@ -54,13 +57,13 @@
     </main>
 
     <footer>
-        <p>더벨 Daily News Clipping · Gateway to Capital Markets</p>
+        <p>유암코(UAMCO) 사내용 · 더벨 Daily News Clipping</p>
     </footer>
 
     <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
-    <script src="/static/js/clawd.js?v=20261218e"></script>
-    <script src="/static/js/app.js?v=20261218e"></script>
+    <script src="/static/js/clawd.js?v=20261218g"></script>
+    <script src="/static/js/app.js?v=20261218g"></script>
     {% block scripts %}{% endblock %}
 </body>
 </html>

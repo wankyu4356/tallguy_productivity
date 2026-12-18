@@ -23,3 +23,8 @@ pyarmor.bug.log
 # Team workbooks (e.g. the clipping search-query sheet) are internal — never commit them.
 *.xlsx
 *.xls
+
+# Anthropic Serif is Anthropic's typeface: drop it in fonts_local/ to build it into the exe,
+# never commit it (this repository is public). See tools/brand_fonts.py.
+fonts_local/
+app/static/fonts/brand/

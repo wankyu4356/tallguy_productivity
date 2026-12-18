@@ -54,6 +54,8 @@ _NAME_CODES = {"uamco", "sale_portfolio", "buyout", "portfolio_other", "partners
 _HINT_CODES = {"sale_market", "cr_funds"}
 
 GROUP_LABELS = {"sale": "매각 추진", "buyout": "Buy-out", "other": "기타"}
+# Rows starting with this are samples in the downloadable template, never data.
+EXAMPLE = "(예시)"
 _GROUP_CODES = {"sale": "sale_portfolio", "buyout": "buyout", "other": "portfolio_other"}
 
 
@@ -251,6 +253,8 @@ def parse_workbook(data: bytes) -> dict:
 
     companies = _read_companies(company_rows, company_hdr)
     if not companies:
+        if any(c.startswith(EXAMPLE) for cells in company_rows for c in cells):
+            raise ValueError("템플릿에 실제 회사를 한 줄 이상 적어 주세요. 회색 (예시) 줄은 읽지 않아요.")
         raise ValueError("'피투자회사' 시트에서 회사를 하나도 읽지 못했어요.")
     out = {
         "format": FORMAT,
@@ -273,6 +277,8 @@ def _read_companies(rows, hdr) -> list[dict]:
     for cells in rows[r0 + 1:]:
         name_cell, tag = get(cells, "회사"), get(cells, "구분")
         if not name_cell or not tag:          # section titles and the legend have no 구분
+            continue
+        if name_cell.startswith(EXAMPLE):     # the template's sample rows
             continue
         business, comment = get(cells, "사업 내용"), get(cells, "Comment")
         keywords = _keywords(get(cells, "사업 키워드"))
@@ -301,6 +307,8 @@ def _read_topics(rows, hdr, out: dict) -> None:
             continue
         title = cells[cols["세부 주제"]] if "세부 주제" in cols and cols["세부 주제"] < len(cells) else ""
         query = cells[cols["검색식"]] if cols["검색식"] < len(cells) else ""
+        if title.startswith(EXAMPLE) or query.startswith(EXAMPLE):
+            continue
         terms, must, exclude = _query_terms(query)
         if not terms:
             continue
@@ -528,3 +536,88 @@ def prompt_block(toc=None) -> str:
                 groups.append(s)
             lines.append(f"- {code}: {' / '.join(groups)}")
     return "\n".join(lines)
+
+
+# --- matching articles -----------------------------------------------------------
+# The model reads the list above, but a name in a title is too important to
+# leave to it: an article that names UAMCO or a listed company is kept no matter
+# what the model scores (llm_classifier.recommend_articles). Names that need
+# care — a [주의] company, or one searched only with +context words — count
+# only when those words are in the article too.
+
+SELF_DEFAULT = ("유암코", "연합자산관리", "UAMCO")
+_HANGUL_OR_WORD = r"0-9A-Za-z\uac00-\ud7a3"
+_KINDS = {  # kind → (score, label)
+    "self": (3, "유암코"),
+    "sale": (3, "매각 추진 피투자회사"),
+    "buyout": (3, "Buy-out 피투자회사"),
+    "other": (2, "피투자회사"),
+    "partners": (2, "Co-GP 파트너"),
+    "npl_peers": (2, "NPL 투자사"),
+}
+
+
+def _term_regex(term: str, bounded: bool = True) -> re.Pattern | None:
+    """A name as it may be written: any spacing, any letter case. Short and
+    Latin names must start a word ("SK" is not "TASK", "한빛" not "신한빛").
+    Context words (`bounded=False`) may sit anywhere ("대양제지" has "제지")."""
+    chars = [ch for ch in term if not ch.isspace()]
+    if len(chars) < 2:
+        return None
+    body = r"\s*".join(re.escape(ch) for ch in chars)
+    latin = all(ord(ch) < 128 for ch in chars)
+    left = f"(?<![{_HANGUL_OR_WORD}])" if bounded and (latin or len(chars) <= 2) else ""
+    right = r"(?![0-9A-Za-z])" if bounded and latin else ""
+    return re.compile(left + body + right, re.IGNORECASE)
+
+
+def _has_any(text: str, words: list[str]) -> bool:
+    return any((rx := _term_regex(w, bounded=False)) is not None and rx.search(text) for w in words)
+
+
+def _matchers(data: dict | None) -> list[tuple[str, str, list[re.Pattern], list[str]]]:
+    """(kind, name, patterns, required words) for everything worth keeping."""
+    out = []
+    self_names = list(dict.fromkeys([*((data or {}).get("self") or []), *SELF_DEFAULT]))
+    out.append(("self", "유암코", [p for p in map(_term_regex, self_names) if p], []))
+    if not data:
+        return out
+    for c in data.get("companies", []):
+        if c.get("caution") == "회사가 특정되지 않음":
+            continue                      # nobody knows which company it is
+        if c.get("caution") and not c.get("must"):
+            continue                      # same name as another company, no way to tell
+        skip = {_norm(a) for a in c.get("unsearched", [])}
+        names = [n for n in [c["name"], *c.get("aliases", [])] if _norm(n) not in skip]
+        pats = [p for p in map(_term_regex, names) if p]
+        if pats:
+            out.append((c["group"], c["name"], pats, list(c.get("must") or [])))
+    for kind in ("partners", "npl_peers"):
+        for p in data.get(kind, []):
+            pats = [x for x in map(_term_regex, [p["name"], *p.get("aliases", [])]) if x]
+            if pats:
+                out.append((kind, p["name"], pats, list(p.get("must") or [])))
+    return out
+
+
+def must_picks(articles, data: dict | None = None) -> dict[str, tuple[int, str]]:
+    """{article id: (score, reason)} for articles that name UAMCO or a listed
+    company in their title or summary. Works without a watchlist too (UAMCO only)."""
+    data = load() if data is None else data
+    matchers = _matchers(data)
+    out: dict[str, tuple[int, str]] = {}
+    for a in articles:
+        text = f"{a.title} {a.summary or ''}"
+        best: tuple[int, str] | None = None
+        for kind, name, pats, must in matchers:
+            if not any(p.search(text) for p in pats):
+                continue
+            if must and not _has_any(text, must):
+                continue
+            score, label = _KINDS[kind]
+            reason = label if kind == "self" else f"{label}: {name}"
+            if best is None or score > best[0]:
+                best = (score, reason)
+        if best:
+            out[a.id] = best
+    return out

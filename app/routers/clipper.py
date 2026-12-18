@@ -928,6 +928,7 @@ async def review_page(request: Request, session_id: str):
         "session": session,
         "categories": categories,
         "rec_map": rec_map,
+        "default_count": settings.AUTO_MAX_COUNT,
     })
 
 

@@ -13,11 +13,12 @@ import re
 import sys
 
 from fastapi import APIRouter, File, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from app.config import DEFAULT_CLAUDE_MODEL, MODEL_CHOICES, reload_settings, settings
-from app.services import device_key, sections, taxonomy
+from app.services import cost_estimate, device_key, folder_picker, sections, taxonomy
 from app.utils.logging import get_logger
 from app.utils.paths import app_dir, env_file
 from app.utils.templating import create_templates
@@ -30,17 +31,19 @@ templates = create_templates()
 # in the file is kept below them untouched.
 _MANAGED = ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "THEBELL_ID", "THEBELL_PW",
             "THEBELL_DEVICE_KEY", "TOC_INDUSTRIES", "CRAWL_SECTIONS",
-            "AUTO_RUN_TIME", "DELIVERY_DIR", "ONBOARDED")
+            "AUTO_RUN_TIME", "AUTO_MAX_COUNT", "DELIVERY_DIR", "ONBOARDED")
 # Written even when empty, so the file shows where they go.
 _ALWAYS = ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "THEBELL_ID", "THEBELL_PW")
 _COMMENTS = {
     "THEBELL_ID": "# 더벨 로그인 (입력하면 자동 로그인, 비우면 브라우저에서 직접 로그인)",
     "THEBELL_DEVICE_KEY": "# 더벨 기기 인증키 (ejqpffhrmdls.tbl 내용 — 설정 화면에서 파일로 올리세요)",
     "TOC_INDUSTRIES": "# 목차 업종과 더벨 수집 범위 (설정 화면의 체크박스, 비우면 기본값)",
-    "AUTO_RUN_TIME": "# 자동 클리핑",
+    "AUTO_RUN_TIME": "# 자동 클리핑 (AUTO_MAX_COUNT: AI 추천 기사 수, 0이면 AI가 정함)",
 }
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.\-]{2,63}$")
+# AI 추천 기사 수: 0 lets the model decide; otherwise within these bounds.
+COUNT_MIN, COUNT_MAX = 5, 150
 
 
 def _bad(message: str, status: int = 400) -> JSONResponse:
@@ -53,8 +56,9 @@ class SetupRequest(BaseModel):
     THEBELL_ID: str = ""
     THEBELL_PW: str = ""
     CLAUDE_MODEL: str = ""
-    # None means "not on this form"; "" clears DELIVERY_DIR.
+    # None means "not on this form"; "" clears DELIVERY_DIR, 0 lets AI decide.
     AUTO_RUN_TIME: str | None = None
+    AUTO_MAX_COUNT: int | None = None
     DELIVERY_DIR: str | None = None
     ONBOARDED: bool | None = None
 
@@ -155,7 +159,11 @@ def _page_context() -> dict:
         "claude_model": settings.CLAUDE_MODEL,
         "model_choices": MODEL_CHOICES,
         "auto_run_time": settings.AUTO_RUN_TIME,
+        "auto_max_count": settings.AUTO_MAX_COUNT,
+        "count_min": COUNT_MIN, "count_max": COUNT_MAX,
+        "cost": cost_estimate.overview(),
         "delivery_dir": settings.DELIVERY_DIR,
+        "can_pick_folder": folder_picker.supported(),
         "industry_catalog": taxonomy.catalog(),
         "section_groups": sections.overview(),
         "is_windows": sys.platform == "win32",
@@ -183,6 +191,11 @@ async def save_setup(body: SetupRequest):
         if not _TIME_RE.match(body.AUTO_RUN_TIME.strip()):
             return _bad("자동 클리핑 시각은 24시간 HH:MM 형식이에요 (예: 10:10).")
         updates["AUTO_RUN_TIME"] = body.AUTO_RUN_TIME.strip()
+    if body.AUTO_MAX_COUNT is not None:
+        n = body.AUTO_MAX_COUNT
+        if n and not COUNT_MIN <= n <= COUNT_MAX:
+            return _bad(f"추천 기사 수는 {COUNT_MIN}~{COUNT_MAX}건 사이로 정해 주세요 (AI가 정하게 하려면 0).")
+        updates["AUTO_MAX_COUNT"] = str(n)
     if body.DELIVERY_DIR is not None:
         if body.DELIVERY_DIR.strip():
             updates["DELIVERY_DIR"] = body.DELIVERY_DIR.strip()
@@ -203,6 +216,50 @@ async def save_setup(body: SetupRequest):
     }
 
 
+# --- cost estimate and folder picker -----------------------------------------
+
+@router.get("/api/setup/cost")
+async def cost(count: int | None = None, model: str = ""):
+    """Day and month estimates for every model, for `count` picks (0 = AI decides)."""
+    if count is not None:
+        count = max(0, min(COUNT_MAX, count))
+    model = model.strip()
+    if model and not _MODEL_RE.match(model):
+        model = ""
+    return {"ok": True, **cost_estimate.overview(count, model or None)}
+
+
+class PickFolderRequest(BaseModel):
+    start: str = ""          # the folder the dialog opens at
+
+
+_LOCAL = {"127.0.0.1", "::1", "localhost"}
+
+
+@router.post("/api/setup/pick-folder")
+async def pick_folder(request: Request, body: PickFolderRequest):
+    """Open the folder dialog on this PC and return what was chosen. The page
+    saves it with the rest of the form; nothing is written here."""
+    host = request.client.host if request.client else ""
+    if host not in _LOCAL:
+        return _bad("폴더 고르기는 이 PC에서 연 화면에서만 쓸 수 있어요.", 403)
+    start = body.start.strip()[:400] or settings.DELIVERY_DIR
+    result = await run_in_threadpool(folder_picker.pick, "완성본을 복사해 둘 폴더를 골라 주세요.", start)
+    if result.status == "picked":
+        ok = await run_in_threadpool(deliver_writable, result.path)
+        return {"ok": True, "status": "picked", "path": result.path, "writable": ok}
+    if result.status == "cancelled":
+        return {"ok": True, "status": "cancelled", "message": result.message}
+    code = 409 if result.status == "busy" else 200
+    return JSONResponse({"ok": False, "status": result.status, "message": result.message},
+                        status_code=code)
+
+
+def deliver_writable(path: str) -> bool:
+    from app.auto import deliver
+    return deliver.writable(path)
+
+
 # --- thebell device key ------------------------------------------------------
 
 @router.post("/api/setup/device-key")
@@ -212,9 +269,9 @@ async def upload_device_key(file: UploadFile = File(...)):
         info = device_key.parse(data)
     except ValueError as e:
         return _bad(str(e))
-    _write_env({"THEBELL_DEVICE_KEY": info.key})
+    _write_env({"THEBELL_DEVICE_KEY": info.stored})
     _reload()
-    if settings.THEBELL_DEVICE_KEY.strip() != info.key:
+    if device_key.served(settings.THEBELL_DEVICE_KEY) != info.served:
         return _bad("인증키를 저장하지 못했어요. 앱 폴더에 쓸 수 있는지 확인해 주세요.", 500)
     notes = []
     name = (file.filename or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
@@ -222,8 +279,9 @@ async def upload_device_key(file: UploadFile = File(...)):
         notes.append(f"파일 이름이 {device_key.FILE_NAME} 가 아니에요. 맞는 파일인지 한 번 더 확인해 주세요.")
     if not info.usual_shape:
         notes.append("인증키 모양이 평소와 달라요. 로그인이 안 되면 파일을 다시 확인해 주세요.")
-    logger.info(f"기기 인증키 등록 ({len(info.key)}자{', 발급 ' + info.issued.strftime('%Y-%m-%d') if info.issued else ''})")
-    return {"ok": True, **device_key.describe(info.key), "notes": notes}
+    logger.info(f"기기 인증키 등록 ({len(info.key)}자{', 발급 ' + info.issued.strftime('%Y-%m-%d') if info.issued else ''}"
+                f"{', 보안프로그램 표식 포함' if info.marked else ''})")
+    return {"ok": True, **device_key.describe(info.stored), "notes": notes}
 
 
 @router.delete("/api/setup/device-key")
@@ -256,6 +314,19 @@ async def device_status():
 async def watchlist_status():
     from app.services import watchlist
     return {"ok": True, **watchlist.summary()}
+
+
+@router.get("/api/setup/watchlist/template")
+async def watchlist_template():
+    """A blank workbook to fill in: how-to, 피투자회사 and 검색식 sheets."""
+    from urllib.parse import quote
+
+    from app.services import watchlist_template
+    data = await asyncio.to_thread(watchlist_template.build)
+    name = "관심목록_템플릿.xlsx"
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=\"watchlist-template.xlsx\"; "
+                                                    f"filename*=UTF-8''{quote(name)}"})
 
 
 @router.post("/api/setup/watchlist")

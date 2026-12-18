@@ -56,6 +56,10 @@ hiddenimports = [
     # UAMCO table of contents and the team's search-query workbook.
     "app.services.taxonomy", "app.services.watchlist", "app.services.sections",
     "openpyxl", "et_xmlfile",
+    # Report look (cover, fonts) and the pages added for settings and support.
+    "app.services.report_cover", "app.services.report_fonts", "app.services.cost_estimate",
+    "app.services.checkup", "app.services.folder_picker", "app.services.bug_report",
+    "app.services.watchlist_template", "app.routers.report",
     "pystray", "pystray._win32", "PIL.Image", "PIL.IcoImagePlugin", "PIL.PngImagePlugin",
     # selenium >= 4.28 resolves webdriver.Edge lazily through importlib, so
     # these never show up in the import graph. Named explicitly so a failure

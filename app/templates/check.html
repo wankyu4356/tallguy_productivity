@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block title %}환경 점검 - 더벨 News Clipper{% endblock %}
+{% block content %}
+{% set icon = {'ok': 'check', 'warn': 'warn', 'error': 'cross', 'info': 'info'} %}
+{% set word = {'ok': '정상', 'warn': '확인', 'error': '고치기', 'info': '참고'} %}
+{% set c = report.counts %}
+{% set level = 'error' if c.error else ('warn' if c.warn else 'ok') %}
+<div class="container" id="check">
+    <div class="page-head">
+        <div>
+            <p class="eyebrow"><span data-pxi="eye"></span> CHECK-UP</p>
+            <h1>환경 점검</h1>
+            <p class="page-sub">이 PC와 설정이 클리핑할 준비가 됐는지 한눈에 봐요. 문제가 있으면 고칠 곳으로 바로 갈 수 있어요.</p>
+        </div>
+        <div>
+            <a class="btn btn-sm" href="/check" id="btn-recheck"><span data-pxi="refresh"></span> 다시 점검</a>
+        </div>
+    </div>
+
+    <div class="check-grid">
+        <aside class="check-side" aria-label="점검 결과 요약">
+            <div class="clawd-stage" data-clawd="idle" data-clawd-scale="4" data-clawd-primary data-clawd-x="0.5"
+                 data-clawd-tips="빨간 줄부터 고치면 돼요.|노란 줄은 쓰는 데 지장은 없어요.|고친 다음엔 다시 점검을 눌러 주세요."></div>
+            <div class="check-verdict is-{{ level }}" role="status">
+                <span data-pxi="{{ icon[level] }}" data-s="3"></span>
+                <strong>{{ report.verdict }}</strong>
+            </div>
+            <dl class="check-tally">
+                <div class="is-error{{ ' is-zero' if not c.error }}"><dt>고칠 것</dt><dd>{{ c.error }}</dd></div>
+                <div class="is-warn{{ ' is-zero' if not c.warn }}"><dt>확인할 것</dt><dd>{{ c.warn }}</dd></div>
+                <div class="is-ok{{ ' is-zero' if not c.ok }}"><dt>정상</dt><dd>{{ c.ok }}</dd></div>
+            </dl>
+            <p class="check-report">고쳐지지 않으면 <a href="/report"><span data-pxi="flag"></span> 버그 신고</a>로 알려 주세요. 점검 결과가 함께 들어가요.</p>
+        </aside>
+
+        <div class="check-groups">
+            {% for g in report.groups if g.checks %}
+            <section class="card check-group" aria-labelledby="cg-{{ loop.index }}">
+                <h2 id="cg-{{ loop.index }}">{{ g.name }}</h2>
+                <ul class="check-list">
+                    {% for k in g.checks %}
+                    <li class="check-row is-{{ k.status }}" data-key="{{ k.key }}">
+                        <span class="check-mark" data-pxi="{{ icon[k.status] }}" data-s="2"></span>
+                        <div class="check-main">
+                            <div class="check-label">
+                                <strong>{{ k.label }}</strong>
+                                <span class="check-word">{{ word[k.status] }}</span>
+                            </div>
+                            <p class="check-detail">{{ k.detail }}</p>
+                            {% if k.fix %}<p class="check-fix">{{ k.fix }}</p>{% endif %}
+                            <p class="check-live result-line" aria-live="polite"></p>
+                        </div>
+                        {% if k.action or k.href %}
+                        <div class="check-act">
+                            {% if k.action %}
+                            <button type="button" class="btn btn-sm" data-live="{{ k.action }}"><span data-pxi="play"></span> 지금 확인</button>
+                            {% endif %}
+                            {% if k.href %}
+                            <a class="btn btn-sm{{ '' if k.status in ('error', 'warn') else ' btn-ghost' }}" href="{{ k.href }}">
+                                {% if k.href == '/' %}홈으로{% elif k.status in ('error', 'warn') %}고치러 가기{% else %}설정 보기{% endif %}
+                            </a>
+                            {% endif %}
+                        </div>
+                        {% endif %}
+                    </li>
+                    {% endfor %}
+                </ul>
+            </section>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    'use strict';
+    const LEVEL = '{{ level }}';
+    const say = (kind, data) => { if (typeof clawdSay === 'function') clawdSay(kind, data); };
+    if (window.PixelIcons) PixelIcons.render(document.getElementById('check'));
+
+    window.addEventListener('load', () => {
+        if (LEVEL === 'ok') say('cheer', { text: '모두 준비됐어요!' });
+        else if (LEVEL === 'error') say('sad', { text: '빨간 줄부터 같이 고쳐 봐요.' });
+        else say('think', { text: '노란 줄만 한 번 봐 주세요.' });
+    });
+
+    const LIVE = {
+        claude: () => fetch('/api/setup/test', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+        }),
+        thebell: () => fetch('/api/check/thebell', { method: 'POST' }),
+    };
+    const ICON = { ok: 'check', error: 'cross', info: 'info' };
+
+    document.querySelectorAll('[data-live]').forEach((btn) => btn.addEventListener('click', async () => {
+        const row = btn.closest('.check-row');
+        const out = row.querySelector('.check-live');
+        const mark = row.querySelector('.check-mark');
+        const setRow = (status) => {
+            row.classList.remove('is-ok', 'is-warn', 'is-error', 'is-info');
+            row.classList.add('is-' + status);
+            row.querySelector('.check-word').textContent = { ok: '정상', error: '고치기', info: '참고' }[status];
+            mark.setAttribute('data-pxi', ICON[status]);
+            if (window.PixelIcons) PixelIcons.render(row);
+        };
+        btn.disabled = true;
+        btn.classList.add('is-busy');
+        out.className = 'check-live result-line is-busy';
+        out.textContent = '확인하는 중…';
+        say('think');
+        try {
+            const res = await LIVE[btn.dataset.live]();
+            const data = await res.json().catch(() => ({}));
+            const ok = res.ok && data.ok;
+            setRow(ok ? 'ok' : 'error');
+            out.className = 'check-live result-line ' + (ok ? 'is-ok' : 'is-err');
+            out.textContent = data.message || (ok ? '정상이에요.' : `확인하지 못했어요 (${res.status})`);
+            say(ok ? 'cheer' : 'sad');
+        } catch (err) {
+            setRow('error');
+            out.className = 'check-live result-line is-err';
+            out.textContent = '확인하지 못했어요: ' + err.message;
+            say('sad');
+        } finally {
+            btn.disabled = false;
+            btn.classList.remove('is-busy');
+        }
+    }));
+})();
+</script>
+{% endblock %}

@@ -8,10 +8,16 @@ Usage:
 
 The result lands in dist/. Ship it together with nothing else — the .env file,
 output/ and browser_profile/ are created next to the executable on first run.
+
+Fonts: the report uses Anthropic Serif when it can be found on this computer
+(fonts_local/, or an Anthropic-Serif*.zip in the project or Downloads folder).
+It is converted into app/static/fonts/brand/ and packed into the exe; the
+repository never carries it. Without it the bundled Newsreader is used.
 """
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import shutil
 import subprocess
 import sys
@@ -31,6 +37,31 @@ def ensure_pyinstaller() -> None:
         pass
     print("PyInstaller가 없어 설치합니다...")
     subprocess.check_call([sys.executable, "-m", "pip", "install", "pyinstaller>=6.0"])
+
+
+def bundle_brand_fonts() -> None:
+    """Convert Anthropic Serif into app/static/fonts/brand/ when it is on this
+    computer (tools/brand_fonts.py). Never stops the build."""
+    print("보고서 글꼴 확인 중...")
+    try:
+        import fontTools  # noqa: F401
+    except ImportError:
+        print("  [폰트] 글꼴 변환 도구(fonttools)를 설치합니다...")
+        if subprocess.call([sys.executable, "-m", "pip", "install", "-q", "fonttools>=4.40"]) != 0:
+            print("  [폰트] 설치하지 못해 건너뜁니다. 보고서 제목은 Newsreader로 나옵니다.")
+            return
+    try:
+        spec = importlib.util.spec_from_file_location("brand_fonts", ROOT / "tools" / "brand_fonts.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.prepare()
+    except Exception as e:     # fonts are a nicety; the exe still works without them
+        print(f"  [폰트] 건너뜁니다: {type(e).__name__}: {e}")
+
+
+def _serif_in_build() -> str:
+    brand = ROOT / "app" / "static" / "fonts" / "brand" / "AnthropicSerif-Display-Regular.ttf"
+    return "Anthropic Serif (exe에 포함)" if brand.exists() else "Newsreader (Anthropic Serif 없음)"
 
 
 def check_requirements() -> None:
@@ -64,6 +95,7 @@ def main() -> int:
 
     check_requirements()
     ensure_pyinstaller()
+    bundle_brand_fonts()
 
     if args.clean:
         for path in (BUILD, DIST):
@@ -114,6 +146,7 @@ def _report(target: Path) -> None:
     if target.exists() and target.is_file():
         print(f"  크기: {target.stat().st_size / 1_000_000:.0f} MB")
     print("  보호: 소스(.py) 미포함 · 바이트코드 -OO 컴파일 · 심볼 제거")
+    print(f"  보고서 글꼴: {_serif_in_build()}")
     print("=" * 56)
     print("\n실행하면 트레이(작업 표시줄 오른쪽 아래)에 Clawd 아이콘이 생기고 브라우저가 열립니다.")
     print("처음 실행하면 설정 화면에서 API 키·더벨 계정·기기 인증 파일을 차례로 입력합니다.")

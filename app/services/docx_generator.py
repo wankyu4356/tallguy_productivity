@@ -1,13 +1,58 @@
 from pathlib import Path
 
 from docx import Document
-from docx.shared import Pt, Inches, Cm
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.shared import Pt, Inches, Cm, RGBColor
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 
 from app.models.schemas import ClassifiedOutput, ArticleWithContent
+from app.services.report_cover import INK_3_HEX, PAPER_HEX
 from app.utils.logging import get_logger
+from app.utils.paths import resource_path
 
 logger = get_logger(__name__)
+
+# Settings elements that come before w:displayBackgroundShape, nearest first.
+_BEFORE_BACKGROUND_SHAPE = ("w:doNotDisplayPageBoundaries", "w:removeDateAndTime",
+                            "w:removePersonalInformation", "w:zoom", "w:view",
+                            "w:writeProtection")
+
+
+def _parchment(doc) -> None:
+    """Give the pages the report's ivory paper colour.
+
+    Word shows it on screen; when printing it leaves it out unless "Print
+    background colors and images" is switched on, so printouts stay white.
+    """
+    root = doc.element
+    if root.find(qn("w:background")) is None:
+        background = OxmlElement("w:background")
+        background.set(qn("w:color"), PAPER_HEX.lstrip("#"))
+        root.insert(0, background)
+    settings = doc.settings.element
+    if settings.find(qn("w:displayBackgroundShape")) is None:
+        shape = OxmlElement("w:displayBackgroundShape")
+        anchor = next((el for el in (settings.find(qn(tag)) for tag in _BEFORE_BACKGROUND_SHAPE)
+                       if el is not None), None)
+        if anchor is not None:
+            anchor.addnext(shape)
+        else:
+            settings.insert(0, shape)
+
+
+def _letterhead(doc, date_str: str) -> None:
+    """UAMCO CI on the left of the page header, the title and date on the right."""
+    section = doc.sections[0]
+    p = section.header.paragraphs[0]
+    ci = resource_path("app", "static", "img", "uamco-ci.png")
+    if ci.exists():
+        p.add_run().add_picture(str(ci), height=Cm(0.85))
+    width = section.page_width - section.left_margin - section.right_margin
+    p.paragraph_format.tab_stops.add_tab_stop(width, WD_TAB_ALIGNMENT.RIGHT)
+    run = p.add_run(f"\tDaily News Clipping · {date_str}")
+    run.font.size = Pt(8.5)
+    run.font.color.rgb = RGBColor.from_string(INK_3_HEX.lstrip("#"))
 
 
 def generate_docx(
@@ -15,8 +60,12 @@ def generate_docx(
     articles: list[ArticleWithContent],
     output_path: Path,
     date_str: str,
+    paper: bool = True,
 ) -> Path:
     """Generate the DOCX table of contents.
+
+    The page header carries the UAMCO CI; with paper the pages are
+    ivory on screen, like the merged PDF.
 
     Layout (the headings come from app/services/taxonomy.py):
     (더벨) Daily News Clipping <date>
@@ -46,6 +95,13 @@ def generate_docx(
     font = style.font
     font.name = "맑은 고딕"
     font.size = Pt(10)
+
+    try:
+        _letterhead(doc, date_str)
+        if paper:
+            _parchment(doc)
+    except Exception as e:     # the contents matter more than the decoration
+        logger.warning(f"DOCX 머리글·종이색을 넣지 못했습니다: {type(e).__name__}: {e}")
 
     # Title
     title = doc.add_paragraph()

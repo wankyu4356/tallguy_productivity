@@ -38,6 +38,7 @@ def build_outputs(
     on_step: callable | None = None,
 ) -> Outputs:
     """Write the three files into out_dir and return their paths."""
+    from app.config import settings
     from app.services.docx_generator import generate_docx
     from app.services.packager import create_zip
     from app.services.pdf_merger import merge_pdfs
@@ -52,13 +53,14 @@ def build_outputs(
     step(0, "PDF 합본 중")
     say("Step 3/5: PDF 합본 중...")
     t = time.time()
-    merge_pdfs(classification, articles, out.pdf, on_progress)
+    merge_pdfs(classification, articles, out.pdf, on_progress,
+               date_str=date_str, paper=settings.REPORT_PARCHMENT)
     logger.info(f"[산출물] PDF 합본 완료 | elapsed={time.time()-t:.1f}s")
 
     step(1, "DOCX 목차 생성 중")
     say("Step 4/5: DOCX 목차 생성 중...")
     t = time.time()
-    generate_docx(classification, articles, out.docx, date_str)
+    generate_docx(classification, articles, out.docx, date_str, paper=settings.REPORT_PARCHMENT)
     logger.info(f"[산출물] DOCX 생성 완료 | elapsed={time.time()-t:.1f}s")
 
     step(2, "ZIP 파일 만드는 중")

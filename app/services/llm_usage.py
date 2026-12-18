@@ -14,18 +14,26 @@ from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-# USD per million tokens (input, output). Used only for the estimate shown in
-# logs and reports — the bill is whatever Anthropic says it is.
+# USD per million tokens: (input, output, cache read). Used only for the
+# estimates in logs, reports and the settings page — the bill is whatever
+# Anthropic says it is. A five-minute cache write costs 1.25x input and the
+# Message Batches API halves everything.
 _PRICES = {
-    "claude-opus-5-5": (4.0, 20.0),
-    "claude-sonnet-5-5": (2.0, 10.0),
-    "claude-haiku-5-5": (0.10, 0.50),
-    "claude-opus-5": (5.0, 25.0),
-    "claude-sonnet-5": (2.0, 10.0),
-    "claude-sonnet-4-6": (3.0, 15.0),
-    "claude-haiku-4-5": (1.0, 5.0),
+    "claude-fable-5-2": (8.0, 40.0, 0.20),
+    "claude-opus-5-5": (4.0, 20.0, 0.20),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),
+    "claude-opus-5": (5.0, 25.0, 0.50),
+    "claude-sonnet-5": (2.0, 10.0, 0.20),
+    "claude-sonnet-4-6": (3.0, 15.0, 0.30),
+    "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
-_CACHE_READ, _CACHE_WRITE, _BATCH = 0.1, 1.25, 0.5
+_CACHE_WRITE, _BATCH = 1.25, 0.5
+
+
+def price(model: str) -> tuple[float, float, float] | None:
+    """(input, output, cache read) in USD per million tokens, or None if unknown."""
+    return _PRICES.get(model)
 
 
 class TokenBudgetExceeded(RuntimeError):
@@ -44,8 +52,8 @@ class Call:
 
     @property
     def cost(self) -> float:
-        pin, pout = _PRICES.get(self.model, (0.0, 0.0))
-        usd = (self.input * pin + self.cache_read * pin * _CACHE_READ
+        pin, pout, pread = _PRICES.get(self.model, (0.0, 0.0, 0.0))
+        usd = (self.input * pin + self.cache_read * pread
                + self.cache_write * pin * _CACHE_WRITE + self.output * pout) / 1e6
         return usd * (_BATCH if self.batch else 1.0)
 

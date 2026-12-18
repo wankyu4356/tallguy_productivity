@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     # Send the triage step through the Message Batches API (50% cheaper, but
     # results can take minutes to an hour). Only used by unattended runs.
     LLM_USE_BATCH: bool = False
+    # Where the bug report page addresses its mail. Empty = the maintainer.
+    BUG_REPORT_TO: str = ""
+    # Won per US dollar for the cost estimate on the settings page.
+    COST_KRW_PER_USD: float = 1400.0
     # Stop a run that has used this many tokens in total. 0 = no limit.
     LLM_TOKEN_BUDGET: int = 800_000
     # Days to keep saved model inputs/outputs for tools/eval_llm.py.
@@ -74,6 +78,9 @@ class Settings(BaseSettings):
 
     # App settings
     OUTPUT_DIR: Path = data_path("output")
+    # Print the merged PDF and the Word contents on Claude's ivory paper
+    # colour. False = plain white pages, which saves toner when printed.
+    REPORT_PARCHMENT: bool = True
     LOG_LEVEL: str = "INFO"
     HOST: str = "0.0.0.0"
     PORT: int = 8000

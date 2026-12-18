@@ -52,7 +52,7 @@
 
         <div class="panels">
             <!-- 1 · Claude ------------------------------------------------------ -->
-            <form class="card panel" data-step="1" novalidate
+            <form class="card panel" id="step-1" data-step="1" novalidate
                   data-say="먼저 Claude API 키를 넣어 주세요.&#10;console.anthropic.com 의 API Keys 메뉴에서 만들 수 있어요.">
                 <div class="panel-head">
                     <span data-pxi="robot" data-s="3"></span>
@@ -87,6 +87,7 @@
                             <span class="choice-box">
                                 <span class="choice-name">{{ name }}</span>
                                 <span class="choice-desc">{{ desc }}</span>
+                                <span class="choice-cost" data-cost-for="{{ id }}">{{ cost.models[id].text if id in cost.models else '' }}</span>
                             </span>
                         </label>
                         {% endfor %}
@@ -95,6 +96,7 @@
                             <span class="choice-box">
                                 <span class="choice-name">직접 입력</span>
                                 <span class="choice-desc">목록에 없는 모델 ID를 쓸 때</span>
+                                <span class="choice-cost" data-cost-for="custom"></span>
                             </span>
                         </label>
                     </div>
@@ -117,7 +119,7 @@
             </form>
 
             <!-- 2 · thebell account ----------------------------------------------- -->
-            <form class="card panel" data-step="2" novalidate autocomplete="on"
+            <form class="card panel" id="step-2" data-step="2" novalidate autocomplete="on"
                   data-say="다음은 더벨 계정이에요.&#10;넣어 두면 수집할 때 제가 대신 로그인해요. 비워 두셔도 괜찮아요!">
                 <div class="panel-head">
                     <span data-pxi="person" data-s="3"></span>
@@ -155,7 +157,7 @@
             </form>
 
             <!-- 3 · device key file -------------------------------------------- -->
-            <form class="card panel" data-step="3" novalidate
+            <form class="card panel" id="step-3" data-step="3" novalidate
                   data-say="더벨은 등록된 PC에서만 로그인돼요.&#10;원래 PC의 인증 파일({{ device_file_name }})을 저한테 주세요. 냠!">
                 <div class="panel-head">
                     <span data-pxi="lock" data-s="3"></span>
@@ -202,7 +204,7 @@
             </form>
 
             <!-- 4 · team watchlist --------------------------------------------- -->
-            <form class="card panel" data-step="4" novalidate
+            <form class="card panel" id="step-4" data-step="4" novalidate
                   data-say="팀의 뉴스 클리핑 검색식 엑셀을 주세요.&#10;피투자회사와 협업 운용사를 알아 두면 목차를 더 정확히 나눠요.">
                 <div class="panel-head">
                     <span data-pxi="doc" data-s="3"></span>
@@ -220,6 +222,12 @@
                         <span class="key-mask" id="wl-sub"></span>
                     </div>
                     <button type="button" class="btn btn-sm btn-danger" id="btn-wl-delete" hidden><span data-pxi="trash"></span> 삭제</button>
+                </div>
+
+                <div class="wl-template">
+                    <span data-pxi="download" data-s="2"></span>
+                    <div><strong>엑셀이 아직 없나요?</strong> 템플릿을 받아 회사와 검색식을 채운 뒤 올리면 돼요. 쓰는 법은 첫 시트에 있어요.</div>
+                    <a class="btn btn-sm" href="/api/setup/watchlist/template" download="관심목록_템플릿.xlsx" id="btn-wl-template"><span data-pxi="download"></span> 템플릿 받기</a>
                 </div>
 
                 <div class="drop" id="wl-drop">
@@ -253,7 +261,7 @@
             </form>
 
             <!-- 5 · contents industries + crawl coverage --------------------- -->
-            <form class="card panel" data-step="5" novalidate
+            <form class="card panel" id="step-5" data-step="5" novalidate
                   data-say="목차에 따로 모아 볼 업종과 더벨에서 읽을 섹션을 골라 주세요.&#10;체크돼 있는 건 추천 기본값이에요. 빼거나 더해도 돼요.">
                 <div class="panel-head">
                     <span data-pxi="bars" data-s="3"></span>
@@ -319,7 +327,7 @@
             </form>
 
             <!-- 6 · automation ------------------------------------------------- -->
-            <form class="card panel" data-step="6" novalidate
+            <form class="card panel" id="step-6" data-step="6" novalidate
                   data-say="평일마다 정해진 시각에 제가 알아서 클리핑해 둘까요?&#10;시각과 완성본을 복사할 폴더를 골라 주세요.">
                 <div class="panel-head">
                     <span data-pxi="clock" data-s="3"></span>
@@ -352,11 +360,41 @@
                     <label class="switch"><input type="checkbox" id="autostart-toggle" aria-labelledby="autostart-name"{% if not is_windows %} disabled{% endif %}></label>
                 </div>
 
+                <div class="setting-row setting-row--wrap">
+                    <div class="setting-main">
+                        <div class="setting-name" id="count-name">AI 추천 기사 수</div>
+                        <div class="setting-desc">자동 클리핑과 검토 화면의 기본값이에요. 관심 목록(유암코·피투자회사·운용사)에 걸린 기사는 개수와 상관없이 늘 들어가요.</div>
+                    </div>
+                    <div class="count-pick">
+                        <div class="seg" role="radiogroup" aria-labelledby="count-name">
+                            <label><input type="radio" name="count-mode" value="auto"{% if not auto_max_count %} checked{% endif %}><span>AI가 정하기</span></label>
+                            <label><input type="radio" name="count-mode" value="fixed"{% if auto_max_count %} checked{% endif %}><span>개수 정하기</span></label>
+                        </div>
+                        <span class="count-num" id="count-num"{% if not auto_max_count %} hidden{% endif %}>
+                            <input type="number" id="count-value" min="{{ count_min }}" max="{{ count_max }}" step="5"
+                                   value="{{ auto_max_count or 40 }}" aria-label="추천 기사 수 (건)"> 건
+                        </span>
+                    </div>
+                </div>
+                <div class="cost-card" id="cost-card" aria-live="polite">
+                    <span data-pxi="calendar"></span>
+                    <div>
+                        <div class="cost-main">예상 비용 <strong id="cost-main">{{ cost.current.text }}</strong></div>
+                        <div class="cost-basis" id="cost-basis">{{ cost.current.name }} · {{ cost.basis }}</div>
+                    </div>
+                </div>
+
                 <div class="field" style="margin-top: 18px;">
-                    <label class="field-label" for="delivery-dir">완성본 복사 폴더 <span class="opt">· 선택</span></label>
-                    <input type="text" id="delivery-dir" value="{{ delivery_dir }}" spellcheck="false" autocomplete="off"
-                           placeholder="예: \\공유드라이브\클리핑 — 비워 두면 복사하지 않아요">
-                    <div class="field-hint">완성된 클리핑을 이 폴더에도 복사해 둬요. 비워 두면 앱의 보관함에만 남아요.</div>
+                    <div class="field-label" id="delivery-label">완성본 복사 폴더 <span class="opt">· 선택</span></div>
+                    <div class="path-pick">
+                        <span data-pxi="folder"></span>
+                        <input type="text" id="delivery-dir" value="{{ delivery_dir }}" spellcheck="false" autocomplete="off"
+                               aria-labelledby="delivery-label"{% if can_pick_folder %} readonly placeholder="고르지 않으면 복사하지 않아요"{% else %} placeholder="예: S:\클리핑 — 비워 두면 복사하지 않아요"{% endif %}>
+                        {% if can_pick_folder %}<button type="button" class="btn btn-sm" id="btn-pick-folder"><span data-pxi="open"></span> 폴더 고르기</button>{% endif %}
+                        <button type="button" class="btn btn-sm btn-ghost" id="btn-clear-folder"{% if not delivery_dir %} hidden{% endif %}>지우기</button>
+                    </div>
+                    <div class="field-hint">완성된 클리핑을 이 폴더에도 복사해 둬요. 고르지 않으면 앱의 보관함에만 남아요.
+                        {% if can_pick_folder %}공유 드라이브는 드라이브 문자(예: S:)로 연결된 폴더를 고르면 돼요.{% else %}폴더 선택 창은 Windows에서 열려요. 여기서는 경로를 직접 적어 주세요.{% endif %}</div>
                 </div>
                 <div class="result-line" id="auto-result" role="status"></div>
 
@@ -369,7 +407,7 @@
             </form>
 
             <!-- 7 · done ------------------------------------------------------- -->
-            <form class="card panel" data-step="7" data-final novalidate
+            <form class="card panel" id="step-7" data-step="7" data-final novalidate
                   data-say="준비 끝! 이제 같이 일해요.&#10;브라우저를 닫아도 저는 트레이에서 기다리고 있을게요.">
                 <div class="panel-head">
                     <span data-pxi="star" data-s="3"></span>
@@ -418,6 +456,7 @@
         autostart: null,
         watchlist: null,
         coverage: null,
+        cost: {{ cost.current | tojson }},
         skipped: new Set(),
     };
     const panels = Array.from(document.querySelectorAll('.panel'));
@@ -925,6 +964,117 @@
     const autoResult = document.getElementById('auto-result');
     let savedTime = timeInput.value;
 
+    function autoLine(text, kind) {
+        autoResult.className = 'result-line' + (kind ? ` is-${kind}` : '');
+        autoResult.textContent = text || '';
+    }
+    const AFTER_SAVE = WIZARD ? '다음을 누르면 저장돼요.' : '저장을 눌러야 반영돼요.';
+
+    /* how many articles AI picks, and what that costs */
+    const COUNT_MIN = {{ count_min }}, COUNT_MAX = {{ count_max }};
+    const countValue = document.getElementById('count-value');
+    const countNum = document.getElementById('count-num');
+    function countMode() {
+        const r = document.querySelector('input[name="count-mode"]:checked');
+        return r ? r.value : 'auto';
+    }
+    function chosenCount() {             // 0 = AI decides, NaN = not a usable number
+        if (countMode() === 'auto') return 0;
+        const n = Number(countValue.value);
+        return Number.isInteger(n) && n >= COUNT_MIN && n <= COUNT_MAX ? n : NaN;
+    }
+    function paintCost(data) {
+        state.cost = data.current;
+        document.getElementById('cost-main').textContent = data.current.text;
+        document.getElementById('cost-basis').textContent = `${data.current.name} · ${data.basis}`;
+        document.querySelectorAll('[data-cost-for]').forEach((el) => {
+            const m = el.dataset.costFor === 'custom'
+                ? (data.models[data.current.id] ? null : data.current)
+                : data.models[el.dataset.costFor];
+            el.textContent = m ? m.text : '';
+        });
+    }
+    let costTimer = null, costSeq = 0;
+    function refreshCost() {
+        clearTimeout(costTimer);
+        costTimer = setTimeout(async () => {
+            const n = chosenCount();
+            if (Number.isNaN(n)) return;
+            const seq = ++costSeq;
+            try {
+                const q = new URLSearchParams({ count: String(n), model: chosenModel() });
+                const res = await fetch('/api/setup/cost?' + q.toString());
+                const data = await res.json();
+                if (seq === costSeq && data.ok) paintCost(data);
+            } catch (_) { /* only an estimate: keep the last one */ }
+        }, 250);
+    }
+    document.querySelectorAll('input[name="count-mode"]').forEach((r) => r.addEventListener('change', () => {
+        countNum.hidden = countMode() === 'auto';
+        if (!countNum.hidden) countValue.focus();
+        refreshCost();
+    }));
+    countValue.addEventListener('input', () => {
+        countValue.toggleAttribute('aria-invalid', Number.isNaN(chosenCount()));
+        refreshCost();
+    });
+    document.querySelectorAll('input[name="model"]').forEach(r => r.addEventListener('change', refreshCost));
+    customModel.addEventListener('input', refreshCost);
+
+    /* the delivery folder comes from the Windows folder window */
+    const deliveryInput = document.getElementById('delivery-dir');
+    const pickBtn = document.getElementById('btn-pick-folder');
+    const clearBtn = document.getElementById('btn-clear-folder');
+    function setDelivery(path) {
+        deliveryInput.value = path;
+        clearBtn.hidden = !path;
+    }
+    function allowTyping(message) {      // the window could not open: type it instead
+        deliveryInput.readOnly = false;
+        deliveryInput.placeholder = '예: S:\\클리핑 — 비워 두면 복사하지 않아요';
+        autoLine(message, 'err');
+        deliveryInput.focus();
+    }
+    deliveryInput.addEventListener('input', () => { clearBtn.hidden = !deliveryInput.value.trim(); });
+    if (pickBtn) pickBtn.addEventListener('click', async () => {
+        busy(pickBtn, true);
+        autoLine('폴더 선택 창을 열었어요. 창에서 폴더를 고른 뒤 확인을 눌러 주세요.', 'busy');
+        clawdSay('think', { text: '폴더를 골라 주세요' });
+        try {
+            const res = await fetch('/api/setup/pick-folder', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ start: deliveryInput.value.trim() }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (data.status === 'picked') {
+                setDelivery(data.path);
+                if (data.writable) {
+                    autoLine(`이 폴더로 정했어요. ${AFTER_SAVE}`, 'ok');
+                    clawdSay('hop', { text: '좋아요!' });
+                } else {
+                    autoLine('이 폴더에는 파일을 쓸 수 없어요. 다른 폴더를 골라 주세요.', 'err');
+                    clawdSay('sad');
+                }
+            } else if (data.status === 'cancelled') {
+                autoLine(data.message || '폴더를 고르지 않았어요.', '');
+            } else if (data.status === 'busy') {
+                autoLine(data.message, 'err');
+            } else {
+                allowTyping(data.message || '폴더 선택 창을 열지 못했어요. 경로를 직접 입력해 주세요.');
+            }
+        } catch (_) {
+            allowTyping('폴더 선택 창을 열지 못했어요. 경로를 직접 입력해 주세요.');
+        } finally {
+            busy(pickBtn, false);
+        }
+    });
+    clearBtn.addEventListener('click', () => {
+        setDelivery('');
+        autoLine(`복사하지 않게 바꿨어요. ${AFTER_SAVE}`, '');
+        (pickBtn || deliveryInput).focus();
+    });
+
     let togglesLoaded = false;
     async function loadToggles() {
         if (togglesLoaded || !IS_WIN) return;
@@ -1000,7 +1150,13 @@
             throw new Error('자동 클리핑 시각을 HH:MM 형식으로 넣어 주세요 (예: 10:10).');
         }
         timeInput.removeAttribute('aria-invalid');
-        await post('/api/setup', { AUTO_RUN_TIME: t, DELIVERY_DIR: document.getElementById('delivery-dir').value.trim() });
+        const count = chosenCount();
+        if (Number.isNaN(count)) {
+            countValue.setAttribute('aria-invalid', 'true');
+            countValue.focus();
+            throw new Error(`추천 기사 수는 ${COUNT_MIN}~${COUNT_MAX}건 사이로 넣어 주세요.`);
+        }
+        await post('/api/setup', { AUTO_RUN_TIME: t, AUTO_MAX_COUNT: count, DELIVERY_DIR: deliveryInput.value.trim() });
         // A schedule that is on follows the new time.
         if (IS_WIN && scheduleToggle.checked && t !== savedTime) await applySchedule(true);
         savedTime = t;
@@ -1025,8 +1181,9 @@
             ['수집 범위', true, cov.sections],
             ['자동 클리핑', IS_WIN && scheduleToggle.checked,
                 IS_WIN && scheduleToggle.checked ? `평일 ${timeInput.value}` : '꺼짐 — 필요할 때 직접 시작'],
-            ['복사 폴더', !!document.getElementById('delivery-dir').value.trim(),
-                document.getElementById('delivery-dir').value.trim() || '사용 안 함'],
+            ['AI 추천 수', true, chosenCount() ? `약 ${chosenCount()}건 + 관심 목록 기사` : 'AI가 정하기 + 관심 목록 기사'],
+            ['예상 비용', true, state.cost && state.cost.known ? `${state.cost.name} · ${state.cost.text}` : '단가 정보 없음'],
+            ['복사 폴더', !!deliveryInput.value.trim(), deliveryInput.value.trim() || '사용 안 함'],
         ];
         const ul = document.getElementById('summary');
         ul.innerHTML = '';
