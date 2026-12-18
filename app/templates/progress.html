@@ -2,53 +2,43 @@
 {% block title %}진행 상황 - 더벨 News Clipper{% endblock %}
 {% block content %}
 <div class="container container--narrow">
+    <p class="eyebrow"><span class="blink">▶</span> NOW WORKING</p>
     <h1>열심히 만들고 있어요</h1>
-    <p class="page-sub">기사 본문을 모으고 AI가 분류하는 중입니다. 창을 닫지 말고 기다려 주세요.</p>
+    <p class="page-sub">기사 본문을 모으고 AI가 분류하는 중입니다. 다른 창에서 일하셔도 끝나면 알려 드려요.</p>
 
-    <div class="card">
-        <div id="wait-mount" style="margin-bottom: 18px;"></div>
+    <div class="card" style="margin-top: 30px;">
+        <div class="track" aria-hidden="true">
+            <div class="clawd-stage" data-clawd="track" data-clawd-scale="3" data-clawd-primary data-clawd-x="0"></div>
+            <span class="track-flag" data-pxi="flag" data-s="3"></span>
+            <div class="track-line"></div>
+        </div>
+        <div id="wait-mount" style="margin-bottom: 24px;"></div>
         <div class="card-head">
-            <h2>진행 단계</h2>
+            <h2 class="card-title" style="margin: 0;"><span data-pxi="star"></span> 진행 단계</h2>
+            <span class="spacer"></span>
             <span class="badge badge-{{ session.status.value }}" id="current-status">{{ session.status | status_label }}</span>
         </div>
 
         <ul class="progress-steps" id="progress-steps">
-            <li class="progress-step step-pending" id="step-fetch">
-                <div class="step-icon">1</div>
-                <span>기사 본문 수집 및 PDF 생성</span>
-            </li>
-            <li class="progress-step step-pending" id="step-classify">
-                <div class="step-icon">2</div>
-                <span>AI 분류</span>
-            </li>
-            <li class="progress-step step-pending" id="step-merge">
-                <div class="step-icon">3</div>
-                <span>PDF 합본</span>
-            </li>
-            <li class="progress-step step-pending" id="step-docx">
-                <div class="step-icon">4</div>
-                <span>DOCX 목차 생성</span>
-            </li>
-            <li class="progress-step step-pending" id="step-zip">
-                <div class="step-icon">5</div>
-                <span>ZIP 패키징</span>
-            </li>
+            <li class="progress-step step-pending" id="step-fetch"><div class="step-icon">1</div><span>본문 수집 · PDF</span></li>
+            <li class="progress-step step-pending" id="step-classify"><div class="step-icon">2</div><span>AI 분류</span></li>
+            <li class="progress-step step-pending" id="step-merge"><div class="step-icon">3</div><span>PDF 합본</span></li>
+            <li class="progress-step step-pending" id="step-docx"><div class="step-icon">4</div><span>DOCX 목차</span></li>
+            <li class="progress-step step-pending" id="step-zip"><div class="step-icon">5</div><span>ZIP 포장</span></li>
         </ul>
     </div>
 
     <div class="card">
-        <h2>실시간 로그</h2>
-        <div class="log-area" id="log-area">
+        <h2 class="card-title"><span data-pxi="doc"></span> 실시간 로그</h2>
+        <div class="log-area" id="log-area" role="log">
             {% for msg in session.progress_messages %}
             <p class="log-info">{{ msg }}</p>
             {% endfor %}
         </div>
     </div>
 
-    <div id="done-area" style="display: none;">
-        <div class="action-bar">
-            <a href="/result/{{ session.session_id }}" class="btn btn-primary btn-block">결과 확인하고 다운로드</a>
-        </div>
+    <div id="done-area" class="done-area" style="display: none;">
+        <a href="/result/{{ session.session_id }}" class="btn btn-primary btn-lg btn-block"><span data-pxi="download"></span> 결과 확인하고 다운로드</a>
     </div>
 </div>
 {% endblock %}
@@ -65,7 +55,8 @@ function updateStep(stepName, status) {
     if (!el) return;
     el.className = `progress-step step-${status}`;
     if (status === 'done') {
-        el.querySelector('.step-icon').textContent = '\u2713';
+        const icon = el.querySelector('.step-icon');
+        icon.innerHTML = PixelIcons.svg('check', 2);
     }
 }
 

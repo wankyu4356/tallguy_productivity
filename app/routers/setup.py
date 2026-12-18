@@ -325,6 +325,10 @@ def _probe(api_key: str, model: str) -> tuple[bool, str]:
         return False, f"모델을 찾을 수 없어요: {model}"
     except anthropic.RateLimitError:
         return True, "키는 정상이지만 지금 요청이 몰려 있어요. 잠시 후 사용하세요."
+    except anthropic.BadRequestError:
+        # The key got past authentication (that would be a 401); only this
+        # one-token probe was refused, which says nothing about real requests.
+        return True, f"연결됐어요 · {model}"
     except anthropic.APIConnectionError:
         return False, "인터넷에 연결되지 않았어요."
     except Exception as e:  # noqa: BLE001 - surface anything else verbatim

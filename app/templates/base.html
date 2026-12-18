@@ -2,64 +2,65 @@
 <html lang="ko">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#04090A">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#F6EEDF">
     <title>{% block title %}더벨 News Clipper{% endblock %}</title>
     <link rel="icon" type="image/png" href="/static/img/thebell-logo.png">
-    <link rel="apple-touch-icon" href="/static/img/thebell-logo.png">
-    <link rel="stylesheet" href="/static/css/style.css?v=20261217a">
+    <link rel="preload" href="/static/fonts/galmuri/Galmuri11.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="/static/fonts/galmuri/Galmuri11-Bold.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="/static/fonts/galmuri/Galmuri14.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/static/css/style.css?v=20261218c">
+    <script>
+        /* The splash plays once per browser session, and never with reduced motion. */
+        try {
+            if (sessionStorage.getItem('pl-seen') === '1' ||
+                window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                document.documentElement.classList.add('boot-skip');
+            }
+        } catch (e) { document.documentElement.classList.add('boot-skip'); }
+    </script>
     {% block head %}{% endblock %}
 </head>
 <body>
-    <!-- Splash: belt wipe + corner-plus logo + slot counter (once per session) -->
-    <div class="pl" id="pl" aria-hidden="true">
-        <div class="pl-belts" id="pl-belts">
-            <i class="pl-belt"></i><i class="pl-belt"></i><i class="pl-belt"></i>
-            <i class="pl-belt"></i><i class="pl-belt"></i><i class="pl-belt"></i>
-        </div>
-        <div class="pl-center">
-            <div class="pl-logo-wrap">
-                <div class="pl-logo-box">
-                    <img src="/static/img/thebell-logo.png" alt="">
-                </div>
-                <span class="pl-corner tl">+</span><span class="pl-corner tr">+</span>
-                <span class="pl-corner bl">+</span><span class="pl-corner br">+</span>
-            </div>
-            <div class="pl-tagline" id="pl-tagline">
-                <span class="pl-word">COLLECT</span><span class="pl-dot">·</span>
-                <span class="pl-word">CLASSIFY</span><span class="pl-dot">·</span>
-                <span class="pl-word">CLIP</span>
-            </div>
-        </div>
-        <div class="pl-rail"><span class="pl-rail-fill" id="pl-rail-fill"></span></div>
-        <div class="pl-counter" id="pl-counter">
-            <span class="pl-reel"><span class="pl-strip" data-d="0"></span></span>
-            <span class="pl-reel"><span class="pl-strip" data-d="1"></span></span>
-            <span class="pl-reel"><span class="pl-strip" data-d="2"></span></span>
-            <span class="pl-pct">%</span>
+    <a class="skip-link" href="#main">본문으로 건너뛰기</a>
+
+    <div class="boot" id="boot" aria-hidden="true">
+        <div class="boot-box">
+            <canvas class="boot-clawd" id="boot-clawd" width="24" height="21"></canvas>
+            <div class="boot-title">NEWS <span>CLIPPER</span></div>
+            <div class="boot-bar" id="boot-bar"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="boot-hint">아무 곳이나 누르면 바로 시작해요</div>
         </div>
     </div>
 
-    <header>
-        <nav>
-            <a href="/" class="logo">
+    {% set here = request.url.path %}
+    <header class="topbar">
+        <nav aria-label="주 메뉴">
+            <a href="/" class="brand" aria-label="더벨 News Clipper 홈">
                 <img src="/static/img/thebell-logo.png" alt="thebell">
-                <span>News Clipper</span>
-                <span class="logo-sub">Daily Clipping</span>
+                <span class="brand-name">NEWS CLIPPER</span>
+                <span class="brand-tag">Daily Clipping</span>
             </a>
             <div class="nav-right">
-                <a href="/setup" class="btn btn-sm btn-ghost">설정</a>
-                <a href="/health" target="_blank" class="btn btn-sm btn-ghost">환경 점검</a>
+                <a href="/" class="nav-link{{ ' is-here' if here == '/' }}"{% if here == '/' %} aria-current="page"{% endif %}>홈</a>
+                <a href="/setup" class="nav-link{{ ' is-here' if here.startswith('/setup') }}"{% if here.startswith('/setup') %} aria-current="page"{% endif %}>설정</a>
+                <a href="/health" target="_blank" rel="noopener" class="nav-link">환경 점검</a>
             </div>
         </nav>
     </header>
-    <main>
+
+    <main id="main">
         {% block content %}{% endblock %}
     </main>
+
     <footer>
         <p>더벨 Daily News Clipping · Gateway to Capital Markets</p>
     </footer>
-    <script src="/static/js/app.js?v=20261217a"></script>
+
+    <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+    <script src="/static/js/clawd.js?v=20261218c"></script>
+    <script src="/static/js/app.js?v=20261218c"></script>
     {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -1,4 +1,9 @@
-// Utility functions for TheBell News Clipper
+/* 더벨 News Clipper — shared page behaviour.
+ *
+ * Templates call the plain functions below (selectAll, switchTab, WaitUX …),
+ * so their names and signatures stay as they are. Everything decorative is
+ * switched off with prefers-reduced-motion and never blocks the user.
+ */
 
 function showStatus(elementId, message, type = 'info') {
     const el = document.getElementById(elementId);
@@ -20,44 +25,39 @@ function appendLog(containerId, message, type = 'info') {
 }
 
 function selectAll(checked) {
-    document.querySelectorAll('.article-checkbox').forEach(cb => {
-        cb.checked = checked;
-    });
+    document.querySelectorAll('.article-checkbox').forEach(cb => { cb.checked = checked; });
     updateSelectionCount();
 }
 
 function updateSelectionCount() {
-    // Articles appear in both tabs (recommend + manual), so deduplicate by value.
+    // Articles appear in both tabs (recommend + manual), so count by value.
     const all = document.querySelectorAll('.article-checkbox');
     const uniqueIds = new Set();
     const checkedIds = new Set();
     all.forEach(cb => {
         uniqueIds.add(cb.value);
         if (cb.checked) checkedIds.add(cb.value);
+        const row = cb.closest('.article-item');
+        if (row) row.classList.toggle('is-checked', cb.checked);
     });
     const countEl = document.getElementById('selection-count');
-    if (countEl) {
-        countEl.textContent = `${checkedIds.size} / ${uniqueIds.size} 선택됨`;
-    }
+    if (countEl) countEl.textContent = `${checkedIds.size} / ${uniqueIds.size} 선택됨`;
     const railEl = document.getElementById('rail-sel');
     if (railEl) railEl.textContent = checkedIds.size;
+    return checkedIds.size;
 }
 
 function switchTab(tabName) {
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-    document.querySelectorAll('.tab-content').forEach(c => c.style.display = 'none');
-    document.querySelector(`[data-tab="${tabName}"]`).classList.add('active');
-    document.getElementById(`tab-${tabName}`).style.display = 'block';
+    document.querySelectorAll('.tab').forEach(t => {
+        const on = t.dataset.tab === tabName;
+        t.classList.toggle('active', on);
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+    });
+    document.querySelectorAll('.tab-content').forEach(c => { c.style.display = 'none'; });
+    const panel = document.getElementById(`tab-${tabName}`);
+    if (panel) panel.style.display = 'block';
 }
-
-
-/* ==========================================================================
-   WaitUX — shared waiting experience
-   Long waits (crawling ~3분, 본문 수집 ~5분+) are the worst part of this tool.
-   This turns them into something legible: a real progress bar driven by the
-   server's own counts, a remaining-time estimate, tab-title progress so the
-   user can switch away, and a notification when it finishes.
-   ========================================================================== */
 
 const STATUS_LABELS = {
     idle: '대기 중', crawling: '기사 수집 중', crawl_done: '수집 완료',
@@ -67,8 +67,99 @@ const STATUS_LABELS = {
 };
 function statusLabel(v) { return STATUS_LABELS[v] || v; }
 
+function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str == null ? '' : String(str);
+    return div.innerHTML;
+}
+
+function clawdSay(kind, data) {
+    if (window.Clawd) window.Clawd.emit(kind, data || {});
+}
+
+
+/* ==========================================================================
+   UI — toasts and pixel dialogs (instead of the browser's grey alert boxes)
+   ========================================================================== */
+const UI = (() => {
+    function toast(text, kind = 'info', ms = 3600) {
+        const host = document.getElementById('toasts');
+        if (!host) return;
+        const t = document.createElement('div');
+        t.className = `toast${kind === 'ok' ? ' is-ok' : kind === 'error' ? ' is-err' : ''}`;
+        t.textContent = text;
+        host.appendChild(t);
+        setTimeout(() => {
+            t.classList.add('is-out');
+            setTimeout(() => t.remove(), 260);
+        }, ms);
+    }
+
+    const MOODS = {
+        think: { eyes: 'up' },
+        warn: { eyes: 'wide' },
+        sad: { eyes: 'sad' },
+        happy: { eyes: 'happy', cheeks: true, arms: 'up' },
+    };
+
+    function dialog(text, opts = {}) {
+        const okText = opts.ok || '확인';
+        const cancelText = opts.cancel === undefined ? '취소' : opts.cancel;
+        if (typeof HTMLDialogElement === 'undefined') {
+            return Promise.resolve(cancelText ? window.confirm(text) : (window.alert(text), true));
+        }
+        return new Promise((resolve) => {
+            const d = document.createElement('dialog');
+            d.className = 'px-dialog';
+            d.setAttribute('aria-label', opts.title || '확인');
+            d.innerHTML = `
+                <div class="px-dialog-body">
+                    <canvas width="24" height="21" aria-hidden="true"></canvas>
+                    <div class="px-dialog-text"></div>
+                </div>
+                <div class="px-dialog-actions">
+                    ${cancelText ? `<button type="button" class="btn" data-v="0">${escapeHtml(cancelText)}</button>` : ''}
+                    <button type="button" class="btn ${opts.danger ? 'btn-danger' : 'btn-primary'}" data-v="1">${escapeHtml(okText)}</button>
+                </div>`;
+            d.querySelector('.px-dialog-text').textContent = text;
+            if (window.Clawd) window.Clawd.paint(d.querySelector('canvas'), MOODS[opts.mood || (opts.danger ? 'warn' : 'think')]);
+            document.body.appendChild(d);
+            let answered = false;
+            const close = (v) => {
+                if (answered) return;
+                answered = true;
+                try { d.close(); } catch (_) { /* already closed */ }
+                d.remove();
+                resolve(v);
+            };
+            d.addEventListener('click', (e) => {
+                const b = e.target.closest('button[data-v]');
+                if (b) close(b.dataset.v === '1');
+            });
+            d.addEventListener('cancel', (e) => { e.preventDefault(); close(false); });
+            d.showModal();
+            // Destructive questions start on "취소"; everything else on the answer.
+            const first = d.querySelector(opts.danger && cancelText ? 'button[data-v="0"]' : 'button[data-v="1"]');
+            if (first) first.focus();
+        });
+    }
+
+    return {
+        toast,
+        confirm: (text, opts = {}) => dialog(text, opts),
+        alert: (text, opts = {}) => dialog(text, Object.assign({ cancel: null }, opts)),
+    };
+})();
+
+
+/* ==========================================================================
+   WaitUX — shared waiting experience
+   Long waits (crawling ~3분, 본문 수집 ~5분+) are the worst part of this tool.
+   A real progress bar driven by the server's own counts, a remaining-time
+   estimate, tab-title progress, a notification when it finishes — and Clawd
+   carrying whatever the current step is working on.
+   ========================================================================== */
 const WaitUX = (() => {
-    let host = null;
     let active = false;
     let phase = null;
     let phaseStart = 0;
@@ -96,6 +187,15 @@ const WaitUX = (() => {
         finalize:['PDF를 하나로 합치고 목차를 만드는 중이에요.',
                   '거의 다 됐어요.'],
     };
+    // What Clawd carries, and what he says, at each step.
+    const PROPS = { browser: 'pencil', login: 'paper', crawl: 'paper', detail: 'lens',
+                    recommend: 'lens', fetch: 'paper', classify: 'pencil', finalize: 'box' };
+    const LINES = {
+        browser: '브라우저를 깨우는 중이에요!', login: '더벨에 로그인할게요.',
+        crawl: '기사 모으러 출발!', detail: '날짜랑 요약을 채워요.',
+        recommend: '좋은 기사를 골라 볼게요.', fetch: '기사 본문을 가져올게요!',
+        classify: '목차를 짜는 중이에요.', finalize: '거의 다 됐어요! 포장 중.',
+    };
 
     function fmtDuration(ms) {
         if (!isFinite(ms) || ms < 0) return '';
@@ -114,18 +214,25 @@ const WaitUX = (() => {
                     <span class="wait-label" id="wait-label">준비 중</span>
                     <span class="wait-pct" id="wait-pct"></span>
                 </div>
-                <div class="wait-bar"><div class="wait-bar-fill" id="wait-fill"></div></div>
+                <div class="wait-bar" id="wait-bar" role="progressbar" aria-label="진행률" aria-valuemin="0" aria-valuemax="100">
+                    <div class="wait-bar-fill" id="wait-fill"></div>
+                </div>
                 <div class="wait-meta">
                     <span class="wait-detail" id="wait-detail"></span>
                     <span class="wait-time" id="wait-time"></span>
                 </div>
                 <div class="wait-tip" id="wait-tip"></div>
             </div>`;
-        host = container;
         return container;
     }
 
     function el(id) { return document.getElementById(id); }
+
+    function track(fraction) {
+        document.querySelectorAll('[data-clawd="track"]').forEach((h) => {
+            if (h._clawd) h._clawd.trackTo(fraction);
+        });
+    }
 
     function rotateTips() {
         const tips = TIPS[phase] || [];
@@ -135,8 +242,7 @@ const WaitUX = (() => {
             const t = el('wait-tip');
             if (!t) return;
             t.style.opacity = '0';
-            setTimeout(() => { t.textContent = tips[i % tips.length]; t.style.opacity = '1'; }, 180);
-            i++;
+            setTimeout(() => { t.textContent = tips[i % tips.length]; t.style.opacity = '1'; i += 1; }, 180);
         };
         show();
         clearInterval(tipTimer);
@@ -149,38 +255,33 @@ const WaitUX = (() => {
         const elapsed = Date.now() - phaseStart;
         const timeEl = el('wait-time');
         if (!timeEl) return;
-
         let text = `${fmtDuration(elapsed)} 경과`;
-        if (total > 0 && current > 0 && current < total) {
+        if (total > 0 && current > 0 && current < total && elapsed > 4000) {
             const remaining = (elapsed / current) * (total - current);
-            // Only promise a number once the estimate has settled a little, and
-            // don't count down the last few seconds — "약 0초 남음" reads broken.
-            if (elapsed > 4000) {
-                text += remaining < 5000
-                    ? ' · 거의 다 됐어요'
-                    : ` · 약 ${fmtDuration(remaining)} 남음`;
-            }
+            // Don't count down the last few seconds — "약 0초 남음" reads broken.
+            text += remaining < 5000 ? ' · 거의 다 됐어요' : ` · 약 ${fmtDuration(remaining)} 남음`;
         }
         timeEl.textContent = text;
+    }
+
+    function guard(e) {
+        if (!active) return undefined;
+        e.preventDefault();
+        e.returnValue = '';
+        return '';
     }
 
     function start(label) {
         active = true;
         baseTitle = baseTitle || document.title;
         const panel = el('wait-panel');
-        if (panel) panel.classList.add('is-on');
+        if (panel) { panel.classList.add('is-on'); panel.classList.remove('is-error'); }
         if (label) { const l = el('wait-label'); if (l) l.textContent = label; }
         phaseStart = Date.now();
         clearInterval(tickTimer);
         tickTimer = setInterval(tick, 1000);
         window.addEventListener('beforeunload', guard);
-    }
-
-    function guard(e) {
-        if (!active) return;
-        e.preventDefault();
-        e.returnValue = '';
-        return '';
+        clawdSay('work', { prop: 'paper', text: label || '시작할게요!' });
     }
 
     function onState(state) {
@@ -189,14 +290,15 @@ const WaitUX = (() => {
             phase = state.phase;
             phaseStart = Date.now();
             rotateTips();
+            clawdSay('work', { prop: PROPS[phase] || 'paper', text: LINES[phase] });
         }
         lastState = state;
 
         const label = el('wait-label');
         const pct = el('wait-pct');
         const fill = el('wait-fill');
+        const bar = el('wait-bar');
         const detail = el('wait-detail');
-
         if (label && state.label) label.textContent = state.label;
         if (detail) detail.textContent = state.detail || '';
 
@@ -205,9 +307,12 @@ const WaitUX = (() => {
             fill.classList.toggle('is-indeterminate', !hasTotal);
             fill.style.width = hasTotal ? `${state.percent}%` : '';
         }
-        if (pct) {
-            pct.textContent = hasTotal ? `${state.current} / ${state.total}` : '';
+        if (bar) {
+            if (hasTotal) bar.setAttribute('aria-valuenow', String(state.percent));
+            else bar.removeAttribute('aria-valuenow');
         }
+        if (pct) pct.textContent = hasTotal ? `${state.current} / ${state.total}` : '';
+        if (hasTotal) track(state.percent / 100);
 
         document.title = hasTotal
             ? `(${state.percent}%) ${state.label || ''} · ${baseTitle}`
@@ -230,7 +335,10 @@ const WaitUX = (() => {
         if (tip) tip.textContent = '';
         const panel = el('wait-panel');
         if (panel) panel.classList.toggle('is-error', !ok);
+        if (ok) track(1);
 
+        clawdSay('rest');
+        clawdSay(ok ? 'cheer' : 'dizzy', { text: ok ? (message || '다 됐어요!') : '앗, 문제가 생겼어요…' });
         if (document.hidden) notify(ok ? '작업이 끝났어요' : '문제가 생겼어요', message || '');
     }
 
@@ -255,57 +363,21 @@ const WaitUX = (() => {
 })();
 
 
-/* Scroll reveal — sections fade up as they enter the viewport.
-   Elements are only hidden once the observer is confirmed available, so a
-   browser without IntersectionObserver simply shows everything immediately. */
-(function () {
-    if (!('IntersectionObserver' in window)) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-
-    document.addEventListener('DOMContentLoaded', () => {
-        const targets = document.querySelectorAll('.card, .ri-category, .category-group');
-        if (!targets.length) return;
-
-        const io = new IntersectionObserver((entries) => {
-            entries.forEach((e) => {
-                if (!e.isIntersecting) return;
-                e.target.classList.add('is-in');
-                io.unobserve(e.target);
-            });
-        }, { rootMargin: '0px 0px -8% 0px', threshold: 0.02 });
-
-        targets.forEach((el, i) => {
-            // Anything already on screen skips the animation entirely.
-            if (el.getBoundingClientRect().top < window.innerHeight * 0.9) return;
-            el.classList.add('reveal');
-            el.style.transitionDelay = `${Math.min(i, 4) * 60}ms`;
-            io.observe(el);
-        });
-    });
-})();
-
-
 /* ==========================================================================
-   Motion layer II (ref: trionn.com)
-
-   Scroll hairline, headline character reveal, staggered lists, magnetic
-   buttons, card tilt and the belt wipe on outbound navigation.
-
-   Rules this module holds itself to, because it is pure decoration:
+   Motion layer — pixel edition
+   Typewriter headline, stepped entrances, a scroll bar and the blinds on
+   outbound navigation. All of it is decoration:
      - prefers-reduced-motion switches the whole thing off before anything runs
-     - no element is ever left hidden: every reveal has a path to visible, and
-       anything already on screen at load is shown outright
+     - nothing is ever left hidden: every reveal has a path to visible
      - navigation is never blocked on an animation finishing
    ========================================================================== */
 (function () {
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduced) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
     const raf = window.requestAnimationFrame.bind(window);
     const ready = (fn) => (document.readyState === 'loading'
         ? document.addEventListener('DOMContentLoaded', fn) : fn());
 
-    /* ---- Scroll progress hairline ------------------------------------- */
     function scrollBar() {
         const bar = document.createElement('div');
         bar.className = 'sx';
@@ -315,7 +387,8 @@ const WaitUX = (() => {
             queued = false;
             const max = document.documentElement.scrollHeight - window.innerHeight;
             const p = max > 0 ? Math.min(1, window.scrollY / max) : 0;
-            bar.style.transform = `scaleX(${p})`;
+            // whole 3px steps, like everything else here
+            bar.style.transform = `scaleX(${Math.round(p * window.innerWidth / 3) * 3 / window.innerWidth})`;
         };
         addEventListener('scroll', () => {
             if (queued) return;
@@ -325,11 +398,10 @@ const WaitUX = (() => {
         paint();
     }
 
-    /* ---- Headline: split into lines, then characters ------------------- */
-    function splitHeadline() {
+    /* The page headline types itself out, RPG style. */
+    function typeHeadline() {
         const h1 = document.querySelector('.container h1');
-        // Only plain text and <br> can be split safely — bail on anything else
-        // rather than destroying markup we didn't author.
+        // Only plain text and <br> can be split safely.
         if (!h1 || h1.dataset.split) return;
         const ok = Array.from(h1.childNodes).every(
             n => n.nodeType === 3 || (n.nodeType === 1 && n.tagName === 'BR'));
@@ -337,8 +409,6 @@ const WaitUX = (() => {
 
         const lines = h1.innerHTML.split(/<br\s*\/?>/i);
         h1.dataset.split = '1';
-        // Per-character spans read out letter by letter, so hand assistive
-        // tech the whole heading and hide the pieces.
         h1.setAttribute('aria-label', h1.textContent.replace(/\s+/g, ' ').trim());
         h1.innerHTML = '';
         let i = 0;
@@ -346,24 +416,21 @@ const WaitUX = (() => {
             const wrap = document.createElement('span');
             wrap.className = 'hl-line';
             wrap.setAttribute('aria-hidden', 'true');
-            // textContent round-trip: the split source was text + <br> only,
-            // so this also unescapes entities without ever parsing HTML.
             const probe = document.createElement('textarea');
-            probe.innerHTML = line;
-            Array.from(probe.value).forEach((ch) => {
+            probe.innerHTML = line;               // text + entities only, never parsed as HTML
+            Array.from(probe.value.trim()).forEach((ch) => {
                 const c = document.createElement('span');
                 c.className = 'hl-char';
                 c.textContent = ch;
-                c.style.setProperty('--d', `${0.18 + i * 0.018}s`);
+                c.style.setProperty('--d', `${0.1 + i * 0.04}s`);
                 wrap.appendChild(c);
                 i += 1;
             });
             h1.appendChild(wrap);
         });
         const go = () => raf(() => raf(() => h1.classList.add('hl-ready')));
-        // If the splash is still up, let it hand over; never wait forever.
-        const pl = document.getElementById('pl');
-        if (pl && !pl.classList.contains('is-gone')) {
+        const boot = document.getElementById('boot');
+        if (boot && !document.documentElement.classList.contains('boot-skip') && !boot.classList.contains('is-gone')) {
             let started = false;
             const once = () => { if (!started) { started = true; go(); } };
             document.addEventListener('pl:done', once, { once: true });
@@ -373,11 +440,9 @@ const WaitUX = (() => {
         }
     }
 
-    /* ---- Staggered children -------------------------------------------- */
     function stagger() {
-        const groups = document.querySelectorAll(
-            '.chips, .list, .crawl-pipeline, .ri-nav, .rail, .action-bar, .steps');
-        if (!groups.length) return;
+        const groups = document.querySelectorAll('.chips, .list, .steps, .stepper, .progress-steps');
+        if (!groups.length || !('IntersectionObserver' in window)) return;
         const io = new IntersectionObserver((entries) => {
             entries.forEach((e) => {
                 if (!e.isIntersecting) return;
@@ -385,269 +450,119 @@ const WaitUX = (() => {
                 io.unobserve(e.target);
             });
         }, { rootMargin: '0px 0px -6% 0px', threshold: 0.05 });
-
         groups.forEach((g) => {
             const kids = Array.from(g.children);
-            if (!kids.length || kids.length > 40) return;   // long lists: no
-            // A group inside a display:none subtree (the crawl tracker starts
-            // hidden) must not have its children pre-hidden — if the observer
-            // never fires we'd have made them permanently invisible.
+            if (!kids.length || kids.length > 40) return;
+            // A group inside a hidden subtree must not have its children
+            // pre-hidden — if the observer never fires they'd stay invisible.
             if (g.offsetParent === null && getComputedStyle(g).position !== 'fixed') return;
             g.setAttribute('data-stagger', '');
-            kids.forEach((k, i) => k.style.setProperty('--d', `${i * 0.05}s`));
+            kids.forEach((k, i) => k.style.setProperty('--d', `${i * 0.06}s`));
             io.observe(g);
         });
     }
 
-    /* ---- Magnetic buttons ---------------------------------------------- */
-    function magnetic() {
-        const btns = document.querySelectorAll('.btn-primary, .btn-lg');
-        btns.forEach((b) => {
-            b.classList.add('mag');
-            b.addEventListener('pointermove', (ev) => {
-                const r = b.getBoundingClientRect();
-                const dx = (ev.clientX - (r.left + r.width / 2)) / r.width;
-                const dy = (ev.clientY - (r.top + r.height / 2)) / r.height;
-                b.classList.add('is-pulled');
-                b.style.transform = `translate(${dx * 10}px, ${dy * 6}px)`;
+    function reveal() {
+        if (!('IntersectionObserver' in window)) return;
+        const targets = document.querySelectorAll('.card, .ri-category, .category-group, .step-card');
+        const io = new IntersectionObserver((entries) => {
+            entries.forEach((e) => {
+                if (!e.isIntersecting) return;
+                e.target.classList.add('is-in');
+                io.unobserve(e.target);
             });
-            b.addEventListener('pointerleave', () => {
-                b.classList.remove('is-pulled');
-                b.style.transform = '';
-            });
+        }, { rootMargin: '0px 0px -8% 0px', threshold: 0.02 });
+        targets.forEach((t, i) => {
+            if (t.getBoundingClientRect().top < window.innerHeight * 0.9) return;   // already on screen
+            t.classList.add('reveal');
+            t.style.transitionDelay = `${Math.min(i, 4) * 60}ms`;
+            io.observe(t);
         });
     }
 
-    /* ---- Card tilt ------------------------------------------------------ */
-    function tilt() {
-        // Only cards that aren't scroll containers or drag surfaces.
-        const cards = document.querySelectorAll('.home-grid > .card');
-        cards.forEach((c) => {
-            c.classList.add('tilt');
-            c.addEventListener('pointermove', (ev) => {
-                const r = c.getBoundingClientRect();
-                const px = (ev.clientX - r.left) / r.width - 0.5;
-                const py = (ev.clientY - r.top) / r.height - 0.5;
-                c.classList.add('is-tilting');
-                c.style.transform =
-                    `perspective(1100px) rotateX(${-py * 2.4}deg) rotateY(${px * 2.4}deg)`;
-                // feeds the existing pointer-spotlight ::after
-                c.style.setProperty('--mx', `${ev.clientX - r.left}px`);
-                c.style.setProperty('--my', `${ev.clientY - r.top}px`);
-            });
-            c.addEventListener('pointerleave', () => {
-                c.classList.remove('is-tilting');
-                c.style.transform = '';
-            });
-        });
-    }
-
-    /* ---- Belt wipe on outbound navigation ------------------------------ */
     function pageWipe() {
         const wipe = document.createElement('div');
         wipe.className = 'wipe';
+        wipe.setAttribute('aria-hidden', 'true');
         wipe.innerHTML = '<i></i><i></i><i></i><i></i><i></i><i></i>';
         document.body.appendChild(wipe);
-
-        function lift() { wipe.classList.remove('is-on', 'is-closing'); }
+        const lift = () => wipe.classList.remove('is-on', 'is-closing');
 
         document.addEventListener('click', (ev) => {
-            // An inline onclick may already have cancelled this navigation
-            // (result.html guards its back-links that way) — respect it.
-            if (ev.defaultPrevented) return;
+            if (ev.defaultPrevented) return;               // an inline handler took it
             const a = ev.target.closest && ev.target.closest('a[href]');
             if (!a) return;
             const href = a.getAttribute('href');
             if (!href || href.startsWith('#') || href.startsWith('mailto:')) return;
             if (a.target === '_blank' || a.hasAttribute('download')) return;
-            if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button !== 0) return;
+            if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
             let url;
             try { url = new URL(a.href, location.href); } catch (_) { return; }
             if (url.origin !== location.origin) return;
             if (url.pathname === location.pathname && url.search === location.search) return;
-            // /api/* serves file downloads: the page never unloads, so a
-            // curtain dropped over it would never lift again.
+            // /api/* serves downloads: the page never unloads, so a curtain
+            // dropped over it would never lift again.
             if (url.pathname.startsWith('/api/')) return;
 
             ev.preventDefault();
             wipe.classList.add('is-on');
             raf(() => wipe.classList.add('is-closing'));
-            // Navigate on a timer, not on transitionend: a dropped transition
-            // event must never strand the user behind a black curtain.
-            setTimeout(() => { location.href = url.href; }, 430);
-            // Last-resort net: if we're somehow still here, uncover the page.
+            // Navigate on a timer, never on animationend.
+            setTimeout(() => { location.href = url.href; }, 300);
             setTimeout(() => { if (!document.hidden) lift(); }, 3000);
         });
-
-        // Coming back via bfcache would otherwise show the curtain still down.
         addEventListener('pageshow', (e) => { if (e.persisted) lift(); });
     }
 
     ready(() => {
         scrollBar();
-        splitHeadline();
+        typeHeadline();
         stagger();
-        magnetic();
-        tilt();
+        reveal();
         pageWipe();
     });
 })();
 
 
 /* ==========================================================================
-   Splash controller (ref: trionn.com preloader)
-   Belt wipe + slot counter + staggered tagline. Runs once per browser session
-   and can be dismissed by click/key — a daily tool shouldn't gate you behind
-   an intro every time.
+   Boot splash — Clawd hops in while ten blocks fill. Once per browser
+   session, skippable with a click or any key, gone within 2.4 s regardless.
    ========================================================================== */
 (function () {
-    const pl = document.getElementById('pl');
-    if (!pl) return;
-
-    const SKIP = (() => {
-        try { return sessionStorage.getItem('pl-seen') === '1'; } catch (_) { return false; }
-    })();
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    if (SKIP || reduced) {
-        pl.classList.add('is-done', 'is-gone');
+    const boot = document.getElementById('boot');
+    if (!boot) return;
+    if (document.documentElement.classList.contains('boot-skip')) {
+        boot.classList.add('is-gone');
         return;
     }
-
-    // Build each reel's 0-9 strip so the digits can roll like an odometer.
-    const strips = Array.from(pl.querySelectorAll('.pl-strip'));
-    strips.forEach(strip => {
-        strip.innerHTML = Array.from({ length: 11 }, (_, n) => `<i>${n % 10}</i>`).join('');
-    });
-
-    const DIGIT_H = 16;
-    const rail = document.getElementById('pl-rail-fill');
-    function showCount(n) {
-        const v = Math.min(100, Math.max(0, n));
-        const s = String(v).padStart(3, '0');
-        strips.forEach((strip, i) => {
-            strip.style.transform = `translateY(-${Number(s[i]) * DIGIT_H}px)`;
-        });
-        if (rail) rail.style.transform = `scaleX(${v / 100})`;
+    const canvas = document.getElementById('boot-clawd');
+    let walk = null;
+    if (canvas && window.Clawd) {
+        let n = 0;
+        const draw = () => {
+            window.Clawd.paint(canvas, n % 2
+                ? { legs: 'walkA', arms: 'up', eyes: 'happy', cheeks: true }
+                : { legs: 'walkB', arms: 'down', eyes: 'open' });
+            n += 1;
+        };
+        draw();
+        walk = setInterval(draw, 140);
     }
-
-    const words = Array.from(pl.querySelectorAll('.pl-word'));
-    const dots = Array.from(pl.querySelectorAll('.pl-dot'));
-    words.forEach((w, i) => setTimeout(() => w.classList.add('visible'), 260 + i * 130));
-    dots.forEach((d, i) => setTimeout(() => d.classList.add('visible'), 340 + i * 130));
-
-    /* --- Plus marks fly in from the four screen corners ------------------
-       They're fixed-position clones that travel to the logo box's corners;
-       the box's own marks only fade up once the travellers have landed. */
-    const wrap = pl.querySelector('.pl-logo-wrap');
-    const fliers = [];
-    if (wrap) {
-        const r = wrap.getBoundingClientRect();
-        const dest = [
-            [r.left - 7,  r.top - 7],
-            [r.right + 7, r.top - 7],
-            [r.left - 7,  r.bottom + 7],
-            [r.right + 7, r.bottom + 7],
-        ];
-        const from = [
-            [24, 24],
-            [innerWidth - 24, 24],
-            [24, innerHeight - 24],
-            [innerWidth - 24, innerHeight - 24],
-        ];
-        dest.forEach((d, i) => {
-            const f = document.createElement('span');
-            f.className = 'pl-fly';
-            f.textContent = '+';
-            f.style.left = from[i][0] + 'px';
-            f.style.top = from[i][1] + 'px';
-            document.body.appendChild(f);
-            fliers.push(f);
-            requestAnimationFrame(() => requestAnimationFrame(() => {
-                f.style.left = d[0] + 'px';
-                f.style.top = d[1] + 'px';
-            }));
-        });
-        // Hand off to the in-place marks once the travel is over.
-        setTimeout(() => {
-            wrap.classList.add('is-landed');
-            fliers.forEach(f => { f.style.opacity = '0'; });
-            setTimeout(() => fliers.forEach(f => f.remove()), 400);
-        }, 880);
-    }
-
-    /* --- Exit: the logo box travels into the header's logo mark ---------- */
-    function morphToHeader() {
-        const box = pl.querySelector('.pl-logo-box');
-        const boxImg = box && box.querySelector('img');
-        const navImg = document.querySelector('header .logo img');
-        if (!box || !boxImg || !navImg) return false;
-
-        const from = box.getBoundingClientRect();
-        const to = navImg.getBoundingClientRect();
-        if (!to.width || !to.height) return false;   // header not laid out
-
-        // Re-parent to <body> first: .pl.is-done fades .pl-center out, and an
-        // ancestor's opacity would take the travelling box with it.
-        document.body.appendChild(box);
-        // Freeze the box where it already is, then let CSS transition it.
-        box.style.left = from.left + 'px';
-        box.style.top = from.top + 'px';
-        box.style.width = from.width + 'px';
-        box.style.height = from.height + 'px';
-        box.classList.add('is-morphing');
-        navImg.classList.add('is-handoff');
-
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-            const pad = (from.width - boxImg.getBoundingClientRect().width) / 2;
-            box.style.left = (to.left - pad) + 'px';
-            box.style.top = (to.top - pad) + 'px';
-            box.style.width = (to.width + pad * 2) + 'px';
-            box.style.height = (to.height + pad * 2) + 'px';
-            box.style.borderColor = 'transparent';
-            box.style.background = 'transparent';
-            boxImg.style.width = to.width + 'px';
-            boxImg.style.height = to.height + 'px';
-            boxImg.style.boxShadow = 'none';
-        }));
-
-        // Reveal the real header mark and drop the traveller.
-        setTimeout(() => {
-            navImg.classList.remove('is-handoff');
-            box.remove();
-        }, 820);
-        return true;
-    }
-
+    const blocks = Array.from(boot.querySelectorAll('.boot-bar i'));
     let done = false;
     function finish() {
         if (done) return;
         done = true;
-        try { sessionStorage.setItem('pl-seen', '1'); } catch (_) {}
-        showCount(100);
-        fliers.forEach(f => f.remove());
-        const morphing = morphToHeader();
-        pl.classList.add('is-done');
-        // Let the page's own entrance animations start as the belts lift,
-        // instead of playing out unseen behind them.
+        clearInterval(walk);
+        try { sessionStorage.setItem('pl-seen', '1'); } catch (_) { /* private mode */ }
+        blocks.forEach(b => b.classList.add('on'));
+        boot.classList.add('is-done');
         document.dispatchEvent(new CustomEvent('pl:done'));
-        // Remove from the tree once the belts have finished retracting.
-        // The morph outlives the belts, so hold the wrapper a little longer.
-        setTimeout(() => pl.classList.add('is-gone'), morphing ? 900 : 1250);
+        setTimeout(() => boot.classList.add('is-gone'), 440);
     }
-
-    // Count up over ~1s, easing out so it feels like it's loading something.
-    const START = performance.now();
-    const DURATION = 1000;
-    (function tick(now) {
-        const t = Math.min(1, ((now || START) - START) / DURATION);
-        showCount(Math.round((1 - Math.pow(1 - t, 3)) * 100));
-        if (t < 1) requestAnimationFrame(tick);
-        else setTimeout(finish, 160);
-    })(START);
-
-    // Escape hatches
-    pl.addEventListener('click', finish);
+    blocks.forEach((b, i) => setTimeout(() => b.classList.add('on'), 60 + i * 85));
+    setTimeout(finish, 60 + blocks.length * 85 + 180);
+    boot.addEventListener('click', finish);
     window.addEventListener('keydown', finish, { once: true });
-    setTimeout(finish, 2600);   // hard ceiling, never trap the user
+    setTimeout(finish, 2400);
 })();

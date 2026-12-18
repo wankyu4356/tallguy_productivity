@@ -4,71 +4,45 @@
 <div class="container container--narrow">
     {% if session.status.value == 'done' %}
     <div class="card">
-        <div class="result-hero">
-            <div class="result-check">✓</div>
-            <h1 style="font-size: 24px; margin: 0;">클리핑이 완료됐어요</h1>
-            <p style="margin: 0; color: var(--text-2);">
-                총 <strong>{{ session.selected_ids | length }}개</strong> 기사를 정리했습니다.
-            </p>
+        <div class="result-stage">
+            <div class="clawd-stage" data-clawd="wander" data-clawd-scale="4" data-clawd-primary data-clawd-hat="party"
+                 data-clawd-x="0.5" data-clawd-sky="120"
+                 data-clawd-tips="오늘도 수고 많으셨어요!|ZIP 안에 PDF와 목차 DOCX가 들어 있어요.|내일도 같이 해요. 폴짝!"></div>
+            <p class="eyebrow"><span data-pxi="star"></span> STAGE CLEAR</p>
+            <h1>클리핑이 완료됐어요</h1>
+            <p>총 <strong>{{ session.selected_ids | length }}개</strong> 기사를 한 권으로 정리했습니다.</p>
+            <a href="/api/download/{{ session.session_id }}" class="btn btn-primary btn-lg" id="btn-download">
+                <span data-pxi="download"></span> ZIP 파일 다운로드
+            </a>
         </div>
-        <a href="/api/download/{{ session.session_id }}" class="btn btn-primary btn-lg btn-block">
-            ZIP 파일 다운로드
-        </a>
     </div>
 
-    {% if session.classification %}
+{% if session.classification %}
+    {% set titles = {} %}
+    {% for a in session.articles_with_content %}{% set _ = titles.update({a.info.id: a.info.title}) %}{% endfor %}
+    {% macro article_list(ids) %}
+        {% if ids %}
+        <ul>
+            {% for aid in ids %}{% if aid in titles %}<li class="cat-3">{{ titles[aid] }}</li>{% endif %}{% endfor %}
+        </ul>
+        {% endif %}
+    {% endmacro %}
     <div class="card">
-        <h2>이렇게 분류했어요</h2>
+        <h2 class="card-title"><span data-pxi="doc"></span> 이렇게 분류했어요</h2>
         <ul class="classification-tree">
             {% for cat in session.classification.categories %}
             <li class="cat-1">{{ loop.index }}. {{ cat.name }}
-                {% if cat.articles %}
-                <ul>
-                    {% for aid in cat.articles %}
-                    {% set article = None %}
-                    {% for a in session.articles_with_content %}
-                        {% if a.info.id == aid %}
-                            {% set article = a %}
-                        {% endif %}
-                    {% endfor %}
-                    {% if article %}
-                    <li class="cat-3">{{ article.info.title }}</li>
-                    {% endif %}
-                    {% endfor %}
-                </ul>
-                {% endif %}
-
+                {{ article_list(cat.articles) }}
                 {% if cat.subcategories %}
                 <ul>
                     {% for sub in cat.subcategories %}
-                    <li class="cat-2">{{ "ABCDEFG"[loop.index0] }}. {{ sub.name }}
-                        {% if sub.articles %}
-                        <ul>
-                            {% for aid in sub.articles %}
-                            <li class="cat-3">
-                                {% for a in session.articles_with_content %}
-                                    {% if a.info.id == aid %}{{ a.info.title }}{% endif %}
-                                {% endfor %}
-                            </li>
-                            {% endfor %}
-                        </ul>
-                        {% endif %}
-
+                    <li class="cat-2">{{ "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[loop.index0] }}. {{ sub.name }}
+                        {{ article_list(sub.articles) }}
                         {% if sub.sub_items %}
                         <ul>
                             {% for si in sub.sub_items %}
                             <li class="cat-2">- {{ si.name }}
-                                {% if si.articles %}
-                                <ul>
-                                    {% for aid in si.articles %}
-                                    <li class="cat-3">
-                                        {% for a in session.articles_with_content %}
-                                            {% if a.info.id == aid %}{{ a.info.title }}{% endif %}
-                                        {% endfor %}
-                                    </li>
-                                    {% endfor %}
-                                </ul>
-                                {% endif %}
+                                {{ article_list(si.articles) }}
                             </li>
                             {% endfor %}
                         </ul>
@@ -85,19 +59,23 @@
 
     {% elif session.status.value == 'error' %}
     <div class="card">
-        <h1 style="font-size: 22px;">문제가 생겼어요</h1>
-        <p style="color: var(--red);">{{ session.error }}</p>
+        <div class="result-stage">
+            <div class="clawd-stage" data-clawd="idle" data-clawd-scale="4" data-clawd-primary data-clawd-x="0.5"></div>
+            <h1>문제가 생겼어요</h1>
+        </div>
+        <div class="note note--err"><span data-pxi="warn"></span><p>{{ session.error }}</p></div>
     </div>
     {% else %}
     <div class="card">
-        <div class="empty">아직 진행 중이에요.<br><a href="/progress/{{ session.session_id }}">진행 상황 보기</a></div>
+        <div class="empty"><span data-pxi="clock" data-s="4"></span>아직 진행 중이에요.<br><a href="/progress/{{ session.session_id }}">진행 상황 보기</a></div>
     </div>
     {% endif %}
 
     <div class="action-bar">
-        <a href="/review-index/{{ session.session_id }}" class="btn btn-sm" onclick="return goBack(event, 'review_ready')">목차 검수</a>
-        <a href="/review/{{ session.session_id }}" class="btn btn-sm" onclick="return goBack(event, 'crawl_done')">기사 선택</a>
-        <a href="/" class="btn btn-primary">새 클리핑 시작</a>
+        <a href="/review-index/{{ session.session_id }}" class="btn btn-sm btn-ghost" onclick="return goBack(event, 'review_ready')">목차 검수로</a>
+        <a href="/review/{{ session.session_id }}" class="btn btn-sm btn-ghost" onclick="return goBack(event, 'crawl_done')">기사 선택으로</a>
+        <span class="spacer"></span>
+        <a href="/" class="btn btn-primary"><span data-pxi="play"></span> 새 클리핑 시작</a>
     </div>
 </div>
 {% endblock %}
@@ -118,13 +96,21 @@ async function goBack(event, targetStatus) {
         if (res.ok) {
             window.location.href = href;
         } else {
-            const data = await res.json();
-            alert('오류: ' + (data.detail || '되돌리기 실패'));
+            const data = await res.json().catch(() => ({}));
+            UI.alert('오류: ' + (data.detail || '되돌리기 실패'), { mood: 'sad' });
         }
     } catch (e) {
-        alert('오류: ' + e.message);
+        UI.alert('오류: ' + e.message, { mood: 'sad' });
     }
     return false;
 }
+
+{% if session.status.value == 'done' %}
+// A little party once the page is up (after the splash, if it is showing).
+setTimeout(() => clawdSay('cheer', { big: true, text: '완성! 수고하셨어요!' }), 700);
+document.getElementById('btn-download').addEventListener('click', () => clawdSay('love', { text: '다운로드 시작!' }));
+{% elif session.status.value == 'error' %}
+setTimeout(() => clawdSay('dizzy', { text: '앗, 어딘가 꼬였어요…' }), 600);
+{% endif %}
 </script>
 {% endblock %}

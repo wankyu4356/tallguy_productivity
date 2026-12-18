@@ -6,21 +6,25 @@
 
 {% block content %}
 <div class="container ri-container">
-    <div class="ri-header">
+    <div class="page-head">
         <div>
+            <p class="eyebrow"><span data-pxi="robot"></span> STAGE 2 · 목차 검수</p>
             <h1>목차를 확인해 주세요</h1>
-            <p>여러 개를 선택해 한 번에 옮기거나, 끌어서 순서를 바꿀 수 있어요.</p>
+            <p class="page-sub">여러 개를 선택해 한 번에 옮기거나, 끌어서 순서를 바꿀 수 있어요.</p>
         </div>
+        <div class="clawd-stage" data-clawd="idle" data-clawd-scale="3" data-clawd-primary data-clawd-x="0.5"
+             style="width: 150px; height: 66px;"
+             data-clawd-tips="기사를 끌어서 왼쪽 섹션 목록에 놓아도 옮겨져요.|Esc를 누르면 선택이 풀려요.|간략히 보기로 바꾸면 한눈에 보여요."></div>
         <div class="row">
-            <button class="btn btn-sm btn-ghost" id="btn-back" onclick="goBackToReview()">기사 선택</button>
-            <button class="btn btn-sm btn-warning" id="btn-reclassify" onclick="handleReclassify()">AI 재분류</button>
+            <button class="btn btn-sm btn-ghost" id="btn-back" onclick="goBackToReview()"><span data-pxi="back"></span> 기사 선택</button>
+            <button class="btn btn-sm btn-warning" id="btn-reclassify" onclick="handleReclassify()"><span data-pxi="refresh"></span> AI 재분류</button>
         </div>
     </div>
 
     <div class="ri-toolbar">
         <span class="ri-toolbar-hint">
-            기사를 클릭해 선택하세요. <kbd>Shift</kbd>+클릭으로 범위, <kbd>Ctrl</kbd>+클릭으로 개별 선택.
-            원문은 오른쪽 <span class="ri-hint-icon">↗</span> 로 열립니다.
+            기사를 클릭해 선택하세요. <kbd>Shift</kbd>+클릭으로 범위, <kbd>Ctrl</kbd>+클릭으로 하나씩 더하기.
+            원문은 오른쪽 <span class="ri-hint-icon">↗</span> 로 열려요.
         </span>
         <span class="spacer"></span>
         <button class="btn btn-sm btn-ghost" onclick="toggleAllSections()" id="btn-collapse">전체 접기</button>
@@ -28,28 +32,30 @@
     </div>
 
     <div class="layout layout--wide">
-        <aside class="rail" id="section-nav"></aside>
-        <div id="classification-tree"></div>
+        <aside class="rail" id="section-nav" aria-label="섹션"></aside>
+        <div id="classification-tree" aria-live="polite">
+            <div class="empty"><span data-pxi="clock" data-s="4"></span>목차를 불러오는 중…</div>
+        </div>
     </div>
 
     <!-- Bulk bar: appears only while something is selected -->
-    <div class="ri-bulk" id="bulk-bar">
+    <div class="ri-bulk" id="bulk-bar" role="toolbar" aria-label="선택한 기사">
         <span class="ri-bulk-count"><strong id="bulk-n">0</strong>개 선택됨</span>
-        <span class="spacer"></span>
         <div class="ri-menu-wrap">
-            <button class="btn btn-sm btn-primary" onclick="toggleMoveMenu(event)">여기로 이동 ▾</button>
-            <div class="ri-menu" id="move-menu"></div>
+            <button class="btn btn-sm btn-primary" onclick="toggleMoveMenu(event)" aria-haspopup="true">여기로 이동 ▾</button>
+            <div class="ri-menu" id="move-menu" role="menu"></div>
         </div>
-        <button class="btn btn-sm btn-danger" onclick="removeSelected()">제거</button>
+        <button class="btn btn-sm btn-danger" onclick="removeSelected()"><span data-pxi="trash"></span> 제거</button>
         <button class="btn btn-sm btn-ghost" onclick="clearSelection()">해제</button>
     </div>
 
     <div class="action-bar">
-        <button class="btn" onclick="goBackToReview()">뒤로</button>
-        <button class="btn btn-primary" id="btn-confirm-bottom">이대로 확정하고 만들기</button>
+        <button class="btn btn-ghost" onclick="goBackToReview()"><span data-pxi="back"></span> 뒤로</button>
+        <span class="spacer"></span>
+        <button class="btn btn-primary" id="btn-confirm-bottom">이대로 확정하고 만들기 <span data-pxi="play"></span></button>
     </div>
 
-    <div id="finalize-status" style="display: none; margin-top: 20px;">
+    <div id="finalize-status" style="display: none; margin-top: 24px;">
         <div class="card">
             <div id="wait-mount"></div>
             <div id="finalize-msg" class="hint" style="margin-top: 12px;"></div>
@@ -65,10 +71,17 @@ let treeData = null;
 const allSortables = [];
 
 async function loadClassification() {
-    const res = await fetch(`/api/classification/${SESSION_ID}`);
-    const data = await res.json();
-    treeData = data.tree;
-    renderTree(treeData);
+    try {
+        const res = await fetch(`/api/classification/${SESSION_ID}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        treeData = data.tree;
+        renderTree(treeData);
+    } catch (e) {
+        document.getElementById('classification-tree').innerHTML =
+            `<div class="empty">목차를 불러오지 못했어요. 새로고침해 주세요.<br>(${escapeHtml(e.message)})</div>`;
+        clawdSay('sad');
+    }
 }
 
 function renderTree(tree) {
@@ -87,7 +100,8 @@ function renderTree(tree) {
         const catHeader = document.createElement('h2');
         catHeader.innerHTML =
             `<span class="ri-cat-name">${catIdx + 1}. ${escapeHtml(cat.name)}</span>` +
-            `<button class="ri-collapse" title="접기/펴기">▾</button>`;
+            `<span class="ri-cat-count"><span data-count-for="cat-${catIdx}"></span>개</span>` +
+            `<button class="ri-collapse" type="button" title="접기/펴기" aria-label="${escapeHtml(cat.name)} 접기/펴기">▾</button>`;
         catHeader.querySelector('.ri-collapse')
             .addEventListener('click', () => catCard.classList.toggle('is-collapsed'));
         catCard.appendChild(catHeader);
@@ -170,21 +184,33 @@ function buildRail() {
         });
         rail.appendChild(catBtn);
 
-        card.querySelectorAll('.ri-article-list').forEach(list => {
+        const addRow = (list, kind, countKey, scrollTo) => {
             const parts = (list.dataset.destLabel || '').split(' › ');
             const row = document.createElement('button');
             row.type = 'button';
-            row.className = 'rail-item ' + (parts.length >= 3 ? 'is-item' : 'is-sub');
+            row.className = 'rail-item ' + kind;
             row.title = list.dataset.destLabel || '';
             row.innerHTML =
                 `<span class="rail-label">${escapeHtml(parts[parts.length - 1] || '기타')}</span>` +
-                `<span class="rail-count" data-count-for="${list.dataset.dest}"></span>`;
+                `<span class="rail-count" data-count-for="${countKey}"></span>`;
             row.addEventListener('click', () => {
                 card.classList.remove('is-collapsed');
-                list.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                scrollTo.scrollIntoView({ behavior: 'smooth', block: scrollTo === list ? 'center' : 'start' });
             });
             makeRailDropTarget(row, list);
             rail.appendChild(row);
+        };
+        // A category without subcategories has one list of its own.
+        card.querySelectorAll(':scope > .ri-article-list').forEach(list => addRow(list, 'is-sub', list.dataset.dest, list));
+        // A subcategory reads top-down as in the document: its own row (with the
+        // total, including sub-items) first, then the sub-items. Dropping on its
+        // row files the article directly under it.
+        card.querySelectorAll('.ri-subcategory').forEach(sec => {
+            const lists = Array.from(sec.querySelectorAll('.ri-article-list'));
+            const own = lists.pop();
+            if (!own) return;
+            addRow(own, 'is-sub', lists.length ? `sub-${own.dataset.dest}` : own.dataset.dest, lists.length ? sec : own);
+            lists.forEach(l => addRow(l, 'is-item', l.dataset.dest, l));
         });
     });
 
@@ -207,14 +233,9 @@ function makeRailDropTarget(row, targetList) {
             renumberList(targetList);
             if (from) renumberList(from);
             updateNavCounts();
+            clawdSay('hop', { text: '쏙!' });
         },
     });
-}
-
-function escapeHtml(str) {
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
 }
 
 let destSeq = 0;
@@ -253,6 +274,7 @@ function createSortableList(articles, label) {
             if (evt.from) renumberList(evt.from);
             if (evt.to && evt.to !== evt.from) renumberList(evt.to);
             updateNavCounts();
+            if (evt.to !== evt.from || evt.oldIndex !== evt.newIndex) clawdSay('hop');
         }
     });
     allSortables.push(sortable);
@@ -269,58 +291,61 @@ function createArticleItem(art, idx) {
     const catTag = art.category ? `<span class="ri-article-cat-tag">${escapeHtml(art.category)}</span>` : '';
 
     item.innerHTML = `
-        <div class="ri-drag-handle" title="드래그하여 이동">
-            <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14">
-                <path d="M7 2a2 2 0 10.001 4.001A2 2 0 007 2zm0 6a2 2 0 10.001 4.001A2 2 0 007 8zm0 6a2 2 0 10.001 4.001A2 2 0 007 14zm6-8a2 2 0 10-.001-4.001A2 2 0 0013 6zm0 2a2 2 0 10.001 4.001A2 2 0 0013 8zm0 6a2 2 0 10.001 4.001A2 2 0 0013 14z"/>
-            </svg>
-        </div>
-        <div class="ri-article-body">
+        <div class="ri-drag-handle" title="끌어서 옮기기">${PixelIcons.svg('grip', 2)}</div>
+        <div class="ri-article-body" tabindex="0" role="button" aria-pressed="false">
             <div class="ri-article-num">${idx + 1}</div>
             <div class="ri-article-info">
                 <div class="ri-article-title">${escapeHtml(art.title)}</div>
                 ${summary}
             </div>
             ${catTag}
-            <a class="ri-open-btn" title="원문 보기 (새 탭)" target="_blank" rel="noopener"
-               href="${escapeHtml(art.url)}">
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" width="13" height="13">
-                    <path d="M8 4H5a1 1 0 00-1 1v10a1 1 0 001 1h10a1 1 0 001-1v-3"/>
-                    <path d="M12 3h5v5"/><path d="M9 11l8-8"/>
-                </svg>
-            </a>
-            <button class="ri-delete-btn" title="기사 제거" onclick="removeArticle(this)">
-                <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14">
-                    <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
-                </svg>
-            </button>
+            <a class="ri-open-btn" title="원문 보기 (새 탭)" aria-label="원문 보기" target="_blank" rel="noopener"
+               href="${escapeHtml(art.url)}">${PixelIcons.svg('open', 2)}</a>
+            <button class="ri-delete-btn" type="button" title="기사 제거" aria-label="기사 제거" onclick="removeArticle(this)">${PixelIcons.svg('cross', 2)}</button>
         </div>
     `;
 
-    item.querySelector('.ri-article-body').addEventListener('click', (e) => {
+    const body = item.querySelector('.ri-article-body');
+    body.addEventListener('click', (e) => {
         if (e.target.closest('a, button')) return;   // links and × keep working
         onItemClick(item, e);
+    });
+    body.addEventListener('keydown', (e) => {
+        if (e.target !== body || (e.key !== ' ' && e.key !== 'Enter')) return;
+        e.preventDefault();
+        onItemClick(item, { shiftKey: e.shiftKey, ctrlKey: true, metaKey: false });
     });
     return item;
 }
 
-function removeArticle(btn) {
+async function removeArticle(btn) {
     const item = btn.closest('.ri-article-item');
     const list = item.closest('.ri-article-list');
-    const title = item.querySelector('.ri-article-title a')?.textContent || '';
-    if (!confirm(`"${title}" 기사를 제거하시겠습니까?`)) return;
+    const title = item.querySelector('.ri-article-title')?.textContent || '';
+    if (!await UI.confirm(`"${title}"\n이 기사를 목차에서 뺄까요?`, { ok: '빼기', danger: true })) return;
     item.remove();
     if (list) renumberList(list);
     updateNavCounts();
+    syncSelectionUI();
+    clawdSay('wave', { text: '안녕~' });
 }
 
 function updateNavCounts() {
     document.querySelectorAll('.ri-category').forEach((card, idx) => {
-        const el = document.querySelector(`[data-count-for="cat-${idx}"]`);
-        if (el) el.textContent = card.querySelectorAll('.ri-article-item').length;
+        const n = card.querySelectorAll('.ri-article-item').length;
+        document.querySelectorAll(`[data-count-for="cat-${idx}"]`).forEach(el => { el.textContent = n; });
     });
     document.querySelectorAll('.ri-article-list').forEach(list => {
-        const el = document.querySelector(`[data-count-for="${list.dataset.dest}"]`);
-        if (el) el.textContent = list.querySelectorAll('.ri-article-item').length;
+        const n = list.querySelectorAll('.ri-article-item').length;
+        document.querySelectorAll(`[data-count-for="${list.dataset.dest}"]`).forEach(el => { el.textContent = n; });
+    });
+    // A subcategory's rail row counts everything under it, sub-items included.
+    document.querySelectorAll('.ri-subcategory').forEach(sec => {
+        const lists = sec.querySelectorAll('.ri-article-list');
+        const own = lists[lists.length - 1];
+        if (!own) return;
+        const n = sec.querySelectorAll('.ri-article-item').length;
+        document.querySelectorAll(`[data-count-for="sub-${own.dataset.dest}"]`).forEach(el => { el.textContent = n; });
     });
 }
 
@@ -369,6 +394,10 @@ function clearSelection() {
 }
 
 function syncSelectionUI() {
+    document.querySelectorAll('.ri-article-item').forEach((it) => {
+        const b = it.querySelector('.ri-article-body');
+        if (b) b.setAttribute('aria-pressed', it.classList.contains('is-sel') ? 'true' : 'false');
+    });
     const n = selectedItems().length;
     document.getElementById('bulk-n').textContent = n;
     document.getElementById('bulk-bar').classList.toggle('is-on', n > 0);
@@ -409,14 +438,15 @@ function moveSelectedTo(targetList) {
     touched.forEach(l => l && renumberList(l));
     clearSelection();
     updateNavCounts();
+    clawdSay('hop', { text: `${items.length}개 옮겼어요!` });
     targetList.closest('.ri-category')?.classList.remove('is-collapsed');
     targetList.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-function removeSelected() {
+async function removeSelected() {
     const items = selectedItems();
     if (!items.length) return;
-    if (!confirm(`선택한 ${items.length}개 기사를 목차에서 제거할까요?`)) return;
+    if (!await UI.confirm(`선택한 ${items.length}개 기사를 목차에서 뺄까요?`, { ok: '빼기', danger: true })) return;
     const touched = new Set();
     items.forEach(item => {
         touched.add(item.closest('.ri-article-list'));
@@ -441,11 +471,15 @@ function toggleDensity() {
 }
 
 document.addEventListener('click', (e) => {
+    // A click in a confirm dialog (e.g. 취소 on "remove these?") keeps the selection.
+    if (e.target.closest('dialog')) return;
     if (!e.target.closest('.ri-menu-wrap')) closeMoveMenu();
     if (!e.target.closest('.ri-article-item, .ri-bulk')) clearSelection();
 });
 document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { clearSelection(); closeMoveMenu(); }
+    if (e.key !== 'Escape' || e.target.closest('dialog')) return;   // Esc in a dialog only closes it
+    if (document.getElementById('move-menu')?.classList.contains('is-on')) { closeMoveMenu(); return; }
+    clearSelection();
 });
 try {
     if (localStorage.getItem('ri-compact') === '1') toggleDensity();
@@ -532,8 +566,8 @@ async function handleConfirm() {
     });
 
     if (!res.ok) {
-        const err = await res.json();
-        alert('오류: ' + (err.detail || '알 수 없는 오류'));
+        const err = await res.json().catch(() => ({}));
+        UI.alert('오류: ' + (err.detail || '알 수 없는 오류'), { mood: 'sad' });
         btns.forEach(b => { b.disabled = false; b.textContent = '이대로 확정하고 만들기'; });
         return;
     }
@@ -572,7 +606,7 @@ async function handleConfirm() {
 }
 
 async function goBackToReview() {
-    if (!confirm('기사 선택 단계로 돌아가시겠습니까? 현재 분류 작업은 유지됩니다.')) return;
+    if (!await UI.confirm('기사 선택 단계로 돌아갈까요?\n지금 분류해 둔 목차는 그대로 남아요.', { ok: '돌아가기' })) return;
     try {
         const res = await fetch(`/api/rewind/${SESSION_ID}`, {
             method: 'POST',
@@ -582,25 +616,25 @@ async function goBackToReview() {
         if (res.ok) {
             window.location.href = `/review/${SESSION_ID}`;
         } else {
-            const data = await res.json();
-            alert('오류: ' + (data.detail || '되돌리기 실패'));
+            const data = await res.json().catch(() => ({}));
+            UI.alert('오류: ' + (data.detail || '되돌리기 실패'), { mood: 'sad' });
         }
     } catch (e) {
-        alert('오류: ' + e.message);
+        UI.alert('오류: ' + e.message, { mood: 'sad' });
     }
 }
 
 async function handleReclassify() {
-    if (!confirm('AI가 기사를 다시 분류합니다. 현재 수동 편집은 초기화됩니다. 계속하시겠습니까?')) return;
+    if (!await UI.confirm('AI가 기사를 다시 분류해요.\n지금까지 손으로 고친 목차는 처음 상태로 돌아가요.', { ok: '다시 분류', danger: true })) return;
 
-    const btns = document.querySelectorAll('#btn-reclassify, .btn-warning');
+    const btns = document.querySelectorAll('#btn-reclassify');
     btns.forEach(b => { b.disabled = true; b.textContent = '재분류 중...'; });
 
     try {
         const res = await fetch(`/api/reclassify/${SESSION_ID}`, { method: 'POST' });
         if (!res.ok) {
-            const err = await res.json();
-            alert('재분류 오류: ' + (err.detail || '알 수 없는 오류'));
+            const err = await res.json().catch(() => ({}));
+            UI.alert('재분류 오류: ' + (err.detail || '알 수 없는 오류'), { mood: 'sad' });
             btns.forEach(b => { b.disabled = false; b.textContent = 'AI 재분류'; });
             return;
         }
@@ -633,7 +667,7 @@ async function handleReclassify() {
             WaitUX.finish(false, '서버 연결이 끊겼어요');
         };
     } catch (e) {
-        alert('오류: ' + e.message);
+        UI.alert('오류: ' + e.message, { mood: 'sad' });
         btns.forEach(b => { b.disabled = false; b.textContent = 'AI 재분류'; });
     }
 }

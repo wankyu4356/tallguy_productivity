@@ -2,8 +2,21 @@
 {% block title %}더벨 News Clipper - 대시보드{% endblock %}
 {% block content %}
 <div class="container">
-    <h1>오늘의 뉴스를<br>한 번에 정리해 드릴게요</h1>
-    <p class="page-sub">더벨 기사를 수집하고 AI가 분류해 PDF와 목차를 만들어 드립니다.</p>
+    <section class="stage" aria-labelledby="stage-title">
+        <div class="stage-sky" aria-hidden="true">
+            <i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i>
+            <i class="sun"></i>
+        </div>
+        <div class="stage-copy">
+            <p class="eyebrow"><span class="blink">▶</span> DAILY CLIPPING · thebell</p>
+            <h1 id="stage-title">오늘의 뉴스를<br>한 번에 정리해 드릴게요</h1>
+            <p class="page-sub">더벨 기사를 수집하고 AI가 분류해 PDF와 목차를 만들어 드립니다.</p>
+        </div>
+        <div class="stage-sign" aria-hidden="true">NEWS ▶</div>
+        <div class="stage-ground" aria-hidden="true"></div>
+        <div class="clawd-stage" data-clawd="wander" data-clawd-scale="4" data-clawd-primary
+             data-clawd-x="0.66" data-clawd-sky="150"></div>
+    </section>
 
     {% if pending_review %}
     <a class="pending-review" href="{{ pending_review.url }}">
@@ -12,14 +25,14 @@
             <strong>{{ pending_review.run_date }} 자동 실행분이 확인을 기다리고 있어요</strong>
             <span>{{ pending_review.reasons | join(' · ') }}</span>
         </span>
-        <span class="pending-review__go">{{ '목차 확인하기' if pending_review.at == 'index' else '기사 고르기' }} →</span>
+        <span class="pending-review__go">{{ '목차 확인하기' if pending_review.at == 'index' else '기사 고르기' }} ▶</span>
     </a>
     {% endif %}
 
     <div class="home-grid">
     <div class="card">
-        <h2>수집 기간</h2>
-        <div class="chips" id="date-chips">
+        <h2 class="card-title"><span data-pxi="calendar"></span> 수집 기간</h2>
+        <div class="chips" id="date-chips" role="group" aria-label="빠른 기간 선택">
             <button type="button" class="chip" onclick="setRange(this, 1)">최근 1일</button>
             <button type="button" class="chip" onclick="setRange(this, 2)">최근 2일</button>
             <button type="button" class="chip" onclick="setRange(this, 3)">최근 3일</button>
@@ -27,122 +40,61 @@
         </div>
         <div class="date-info">
             <div class="date-inputs">
-                <input type="datetime-local" id="date-from" value="{{ date_from_str }}">
+                <input type="datetime-local" id="date-from" value="{{ date_from_str }}" aria-label="시작 일시">
                 <span class="date-sep">~</span>
-                <input type="datetime-local" id="date-to" value="{{ date_to_str }}">
+                <input type="datetime-local" id="date-to" value="{{ date_to_str }}" aria-label="끝 일시">
             </div>
         </div>
         <div class="actions">
             <button id="btn-start-crawl" class="btn btn-primary btn-lg btn-block" onclick="startCrawl()">
-                기사 수집 시작하기
+                <span data-pxi="play"></span> 기사 수집 시작하기
             </button>
         </div>
-        <!-- Crawl Progress Tracker -->
-        <div id="crawl-tracker" style="display:none; margin-top: 20px;">
+
+        <div id="crawl-tracker" class="crawl-tracker" style="display:none;">
             <div class="crawl-timer-bar">
                 <div class="crawl-timer-label">총 소요시간</div>
                 <div class="crawl-timer-value" id="crawl-timer">00:00.000</div>
             </div>
 
-            <div id="wait-mount" style="margin-bottom: 14px;"></div>
+            <div id="wait-mount" style="margin-bottom: 18px;"></div>
 
             <div class="crawl-pipeline" id="crawl-pipeline">
-                <div class="crawl-stage" id="stage-browser" data-stage="browser">
-                    <div class="crawl-stage-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></svg>
-                    </div>
+                {% for sid, icon, title, desc in [
+                    ('browser', 'window', '브라우저 준비', 'Edge 브라우저 시작'),
+                    ('login', 'key', '더벨 로그인', '브라우저에서 로그인 대기 중'),
+                    ('deal', 'case', 'Deal 섹션', '대기 중'),
+                    ('finance', 'bars', 'Finance 섹션', '대기 중'),
+                    ('invest', 'trend', 'Invest 섹션', '대기 중'),
+                    ('industry', 'factory', 'Industry 섹션', '헬스바이오 / 건설부동산 / 중소기업'),
+                    ('detail', 'doc', '상세정보 보완', '날짜/요약 추출'),
+                ] %}
+                {% if not loop.first %}<div class="crawl-stage-connector" aria-hidden="true"></div>{% endif %}
+                <div class="crawl-stage" id="stage-{{ sid }}" data-stage="{{ sid }}">
+                    <div class="crawl-stage-icon"><span data-pxi="{{ icon }}"></span></div>
                     <div class="crawl-stage-body">
-                        <div class="crawl-stage-title">브라우저 준비</div>
-                        <div class="crawl-stage-desc">Edge 브라우저 시작</div>
+                        <div class="crawl-stage-title">{{ title }}</div>
+                        <div class="crawl-stage-desc">{{ desc }}</div>
                         <div class="crawl-stage-time"></div>
                     </div>
-                    <div class="crawl-stage-status"></div>
+                    <div class="crawl-stage-status" aria-hidden="true"></div>
                 </div>
-                <div class="crawl-stage-connector"></div>
-                <div class="crawl-stage" id="stage-login" data-stage="login">
-                    <div class="crawl-stage-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
-                    </div>
-                    <div class="crawl-stage-body">
-                        <div class="crawl-stage-title">더벨 로그인</div>
-                        <div class="crawl-stage-desc">브라우저에서 로그인 대기 중</div>
-                        <div class="crawl-stage-time"></div>
-                    </div>
-                    <div class="crawl-stage-status"></div>
-                </div>
-                <div class="crawl-stage-connector"></div>
-                <div class="crawl-stage" id="stage-deal" data-stage="deal">
-                    <div class="crawl-stage-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-                    </div>
-                    <div class="crawl-stage-body">
-                        <div class="crawl-stage-title">Deal 섹션</div>
-                        <div class="crawl-stage-desc">대기 중</div>
-                        <div class="crawl-stage-time"></div>
-                    </div>
-                    <div class="crawl-stage-status"></div>
-                </div>
-                <div class="crawl-stage-connector"></div>
-                <div class="crawl-stage" id="stage-finance" data-stage="finance">
-                    <div class="crawl-stage-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>
-                    </div>
-                    <div class="crawl-stage-body">
-                        <div class="crawl-stage-title">Finance 섹션</div>
-                        <div class="crawl-stage-desc">대기 중</div>
-                        <div class="crawl-stage-time"></div>
-                    </div>
-                    <div class="crawl-stage-status"></div>
-                </div>
-                <div class="crawl-stage-connector"></div>
-                <div class="crawl-stage" id="stage-invest" data-stage="invest">
-                    <div class="crawl-stage-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-                    </div>
-                    <div class="crawl-stage-body">
-                        <div class="crawl-stage-title">Invest 섹션</div>
-                        <div class="crawl-stage-desc">대기 중</div>
-                        <div class="crawl-stage-time"></div>
-                    </div>
-                    <div class="crawl-stage-status"></div>
-                </div>
-                <div class="crawl-stage-connector"></div>
-                <div class="crawl-stage" id="stage-industry" data-stage="industry">
-                    <div class="crawl-stage-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/></svg>
-                    </div>
-                    <div class="crawl-stage-body">
-                        <div class="crawl-stage-title">Industry 섹션</div>
-                        <div class="crawl-stage-desc">헬스바이오 / 건설부동산 / 중소기업</div>
-                        <div class="crawl-stage-time"></div>
-                    </div>
-                    <div class="crawl-stage-status"></div>
-                </div>
-                <div class="crawl-stage-connector"></div>
-                <div class="crawl-stage" id="stage-detail" data-stage="detail">
-                    <div class="crawl-stage-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-                    </div>
-                    <div class="crawl-stage-body">
-                        <div class="crawl-stage-title">상세정보 보완</div>
-                        <div class="crawl-stage-desc">날짜/요약 추출</div>
-                        <div class="crawl-stage-time"></div>
-                    </div>
-                    <div class="crawl-stage-status"></div>
-                </div>
+                {% endfor %}
             </div>
 
             <div class="crawl-log-toggle">
-                <button class="btn btn-sm btn-ghost" onclick="document.getElementById('crawl-log').classList.toggle('show')">실시간 로그 보기</button>
+                <button class="btn btn-sm btn-ghost" aria-controls="crawl-log"
+                        onclick="this.setAttribute('aria-expanded', document.getElementById('crawl-log').classList.toggle('show'))"
+                        aria-expanded="false">실시간 로그 보기</button>
             </div>
-            <div class="log-area crawl-log" id="crawl-log"></div>
+            <div class="log-area crawl-log" id="crawl-log" role="log"></div>
         </div>
     </div>
 
     <div class="card">
-        <h2>최근 작업</h2>
+        <h2 class="card-title"><span data-pxi="folder"></span> 최근 작업</h2>
         {% if not sessions %}
-        <div class="empty">아직 작업 기록이 없어요.<br>왼쪽에서 첫 클리핑을 시작해 보세요.</div>
+        <div class="empty"><span data-pxi="paper" data-s="4"></span>아직 작업 기록이 없어요.<br>왼쪽에서 첫 클리핑을 시작해 보세요.</div>
         {% endif %}
         <div class="list">
             {% for sid, s in sessions.items() %}
@@ -161,35 +113,28 @@
                         기사 {{ s.articles | length }}개 · {{ s.created_at.strftime('%H:%M') }} 시작
                     </span>
                 </span>
-                <span class="list-row-chevron">›</span>
+                <span class="list-row-chevron" aria-hidden="true">▶</span>
             </a>
             {% endfor %}
         </div>
     </div>
-
     </div>
 
     <section class="steps" aria-label="처리 순서">
         <div class="step-card">
-            <span class="step-no">01</span>
-            <h3>수집</h3>
+            <span class="step-no">STAGE 1</span>
+            <h3><span data-pxi="paper" data-s="3"></span> 수집</h3>
             <p>더벨 Deal · Finance · Invest · Industry 섹션을 훑어 지정한 기간의 기사를 모읍니다.</p>
-            <i class="step-plus tl">+</i><i class="step-plus tr">+</i>
-            <i class="step-plus bl">+</i><i class="step-plus br">+</i>
         </div>
         <div class="step-card">
-            <span class="step-no">02</span>
-            <h3>분류</h3>
+            <span class="step-no">STAGE 2</span>
+            <h3><span data-pxi="robot" data-s="3"></span> 분류</h3>
             <p>AI가 읽을 만한 기사를 추리고 Deal · Industry · Fundraising 목차로 나눕니다.</p>
-            <i class="step-plus tl">+</i><i class="step-plus tr">+</i>
-            <i class="step-plus bl">+</i><i class="step-plus br">+</i>
         </div>
         <div class="step-card">
-            <span class="step-no">03</span>
-            <h3>클리핑</h3>
+            <span class="step-no">STAGE 3</span>
+            <h3><span data-pxi="box" data-s="3"></span> 클리핑</h3>
             <p>원문 PDF를 한 권으로 합치고 목차 DOCX까지 묶어 ZIP으로 내려 드립니다.</p>
-            <i class="step-plus tl">+</i><i class="step-plus tr">+</i>
-            <i class="step-plus bl">+</i><i class="step-plus br">+</i>
         </div>
     </section>
 </div>
@@ -258,6 +203,7 @@ function setStage(stageId, state, desc) {
         const elapsed = Math.floor(performance.now() - stageStartTimes[stageId]);
         stage.querySelector('.crawl-stage-time').textContent = formatMs(elapsed);
     }
+    if (state === 'done') clawdSay('hop');
 }
 
 function appendCrawlLog(msg) {
