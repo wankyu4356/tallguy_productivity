@@ -224,8 +224,26 @@ def kill_orphans(profile_dir: Path) -> int:
 class SeleniumContext:
     """Wraps a WebDriver instance."""
 
-    def __init__(self, driver: webdriver.Edge):
+    def __init__(self, driver: webdriver.Edge, reopen=None):
         self.driver = driver
+        self._reopen = reopen   # () -> a fresh driver on the same profile
+
+    def reopen_sync(self) -> bool:
+        """Swap a browser that went away mid-run for a fresh one.
+
+        Same profile, so the device approval carries over; the caller logs in
+        again. False when this context was built without a way to reopen.
+        Raises if the new browser cannot start (the old one stays referenced,
+        so close() still works).
+        """
+        if self._reopen is None:
+            return False
+        try:
+            self.driver.quit()      # ends the dead session's EdgeDriver
+        except Exception:
+            pass
+        self.driver = self._reopen()
+        return True
 
     async def close(self):
         await asyncio.to_thread(self.driver.quit)
@@ -308,7 +326,24 @@ class BrowserManager:
         eff_headless = settings.BROWSER_HEADLESS if headless is None else headless
         driver = await asyncio.to_thread(self._create_driver, eff_headless, True, profile_dir)
         driver.set_page_load_timeout(settings.NAVIGATION_TIMEOUT_MS / 1000)
-        return SeleniumContext(driver)
+        return SeleniumContext(driver, reopen=lambda: self._reopen(eff_headless, profile_dir))
+
+    def _reopen(self, headless: bool, profile_dir: Path | None) -> webdriver.Edge:
+        """A fresh browser for a context whose window was closed mid-run.
+
+        If Edge is still shutting down it holds the profile and the new launch
+        fails; then the leftovers on *this* profile are ended and it tries once
+        more (the user's own Edge, on another profile, is never touched).
+        """
+        try:
+            driver = self._create_driver(headless, True, profile_dir)
+        except Exception as e:
+            logger.warning(f"브라우저 다시 열기 실패 — 남은 프로세스 정리 후 재시도 | "
+                           f"{type(e).__name__}: {str(e)[:150]}")
+            kill_orphans(profile_dir or settings.BROWSER_PROFILE_DIR)
+            driver = self._create_driver(headless, True, profile_dir)
+        driver.set_page_load_timeout(settings.NAVIGATION_TIMEOUT_MS / 1000)
+        return driver
 
     def _user_agent_arg(self) -> str | None:
         """A normal Edge User-Agent carrying this machine's real Edge version.

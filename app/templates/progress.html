@@ -63,17 +63,26 @@ function updateStep(stepName, status) {
 WaitUX.mount(document.getElementById('wait-mount'));
 WaitUX.start('준비 중');
 
-// Connect to SSE for real-time progress
-const evtSource = new EventSource(`/api/progress/${SESSION_ID}`);
+// The log so far is already on the page; the stream sends only what comes
+// after it (it used to replay everything, so each line showed twice).
+const SHOWN = {{ session.progress_messages | length }};
+const evtSource = new EventSource(`/api/progress/${SESSION_ID}?since=${SHOWN}`);
 
 evtSource.addEventListener('state', function(event) {
     try { WaitUX.onState(JSON.parse(event.data)); } catch (e) { /* ignore */ }
 });
 
+// Opened part-way through: the steps catch up with what already happened.
+logArea.querySelectorAll('p').forEach(p => applyStep(p.textContent));
+logArea.scrollTop = logArea.scrollHeight;
+
 evtSource.onmessage = function(event) {
     const msg = event.data;
     appendLog('log-area', msg, 'info');
+    applyStep(msg);
+};
 
+function applyStep(msg) {
     // Update steps based on message content
     if (msg.includes('Step 1') || msg.includes('기사 수집') || msg.includes('PDF 생성')) {
         updateStep('fetch', 'active');
@@ -97,7 +106,7 @@ evtSource.onmessage = function(event) {
     if (msg.includes('모든 작업 완료')) {
         steps.forEach(s => updateStep(s, 'done'));
     }
-};
+}
 
 evtSource.addEventListener('done', function(event) {
     evtSource.close();
@@ -121,6 +130,11 @@ evtSource.addEventListener('done', function(event) {
         steps.forEach(s => updateStep(s, 'done'));
         document.getElementById('done-area').style.display = 'block';
         appendLog('log-area', '모든 작업이 완료되었습니다!', 'success');
+    } else if (status === 'crawl_done' || status === 'recommend_done') {
+        // A collection run opened from the list: its next step is choosing.
+        WaitUX.finish(true, '수집 완료!');
+        appendLog('log-area', '기사 선택 페이지로 이동합니다...', 'success');
+        setTimeout(() => { window.location.href = `/review/${SESSION_ID}`; }, 1000);
     } else if (status === 'error') {
         WaitUX.finish(false, '오류가 발생했어요');
         appendLog('log-area', '오류가 발생했습니다.', 'error');

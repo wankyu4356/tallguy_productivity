@@ -129,7 +129,7 @@ async def start_crawl(body: CrawlRequest, background_tasks: BackgroundTasks):
 async def _crawl_task(session_id: str):
     """Background task for crawling."""
     import time as _time
-    from app.services.crawler import login, crawl_all_categories
+    from app.services.crawler import login, crawl_all_categories, relogin_sync
 
     sessions = _get_sessions()
     session = sessions[session_id]
@@ -175,6 +175,8 @@ async def _crawl_task(session_id: str):
             return
 
         session.progress_messages.append(f"로그인 성공! ({login_elapsed:.0f}초)")
+        session.progress_messages.append(
+            "기사 목록을 모으는 동안 Edge 창을 닫지 마세요 — 끝나면 저절로 닫힙니다.")
         logger.info(f"{task_stage} 로그인 성공 | elapsed={login_elapsed:.1f}s")
 
         # Step 3: Crawl — count sections as they start so the bar advances.
@@ -193,9 +195,21 @@ async def _crawl_task(session_id: str):
             elif msg.startswith("기사 상세정보 보완"):
                 _set_progress(session, "detail", "기사 정보 보완 중")
 
+        def relogin_mid_crawl(driver) -> bool:
+            """The window was closed and a fresh one opened: log in again,
+            then put the bar back on the list being read."""
+            p = session.progress
+            current, total = p.current, p.total
+            try:
+                return relogin_sync(driver, on_login_progress)
+            finally:
+                _set_progress(session, "crawl", "기사 목록 수집 중",
+                              current=current, total=total)
+
         t_crawl = _time.time()
         articles = await crawl_all_categories(
-            ctx, session.date_from, session.date_to, on_progress, plan=crawl_plan
+            ctx, session.date_from, session.date_to, on_progress, plan=crawl_plan,
+            relogin=relogin_mid_crawl,
         )
         crawl_elapsed = _time.time() - t_crawl
 
@@ -345,6 +359,36 @@ async def start_generate(session_id: str, background_tasks: BackgroundTasks):
     return {"status": "generating"}
 
 
+async def _fetch_rest_in_new_browser(ctx, selected, got, pdfs_dir, on_progress, on_step,
+                                     relogin, session):
+    """The browser went away part-way through the PDFs: open it once more,
+    log in, and fetch what is still missing. What was already saved stays
+    whatever happens here."""
+    from app.services.article_fetcher import fetch_articles
+
+    done = {a.info.id for a in got}
+    rest = [a for a in selected if a.id not in done]
+    if not rest:
+        return got
+    on_progress(f"⚠ 브라우저가 닫혀 새 창을 열고 남은 기사 {len(rest)}개를 이어서 받습니다. "
+                "끝날 때까지 창을 닫지 마세요.")
+    try:
+        if not await asyncio.to_thread(ctx.reopen_sync):
+            return got
+        if not await asyncio.to_thread(relogin, ctx.driver):
+            on_progress("⚠ 새 창에서 다시 로그인하지 못해 받은 기사까지만 씁니다")
+            return got
+        _set_progress(session, "fetch", "기사 본문 수집 중", current=0, total=len(rest))
+        more = await fetch_articles(ctx, rest, pdfs_dir, on_progress, on_step=on_step,
+                                    relogin=relogin)
+    except Exception as e:
+        logger.error(f"[생성] 브라우저 다시 열기 실패 | {type(e).__name__}: {str(e)[:200]}")
+        on_progress("⚠ 브라우저를 다시 열지 못해 받은 기사까지만 씁니다")
+        return got
+    order = {a.id: n for n, a in enumerate(selected)}
+    return sorted(got + more, key=lambda r: order.get(r.info.id, 0))
+
+
 async def _generate_task(session_id: str):
     """Background task: fetch articles + AI classification, then pause for review."""
     import time as _time
@@ -424,6 +468,10 @@ async def _generate_task(session_id: str):
         articles_with_content = await fetch_articles(
             ctx, selected, pdfs_dir, on_progress, on_step=on_step,
             relogin=lambda d: relogin_sync(d, on_login_progress), report=fetch_report)
+        if fetch_report.get("session_died"):
+            articles_with_content = await _fetch_rest_in_new_browser(
+                ctx, selected, articles_with_content, pdfs_dir, on_progress, on_step,
+                lambda d: relogin_sync(d, on_login_progress), session)
         fetch_elapsed = _time.time() - t_fetch
         session.articles_with_content = articles_with_content
         if not articles_with_content:
@@ -853,15 +901,20 @@ async def confirm_index(session_id: str, body: ConfirmIndexRequest, background_t
 
 
 @router.get("/api/progress/{session_id}")
-async def progress_stream(session_id: str):
-    """SSE endpoint for real-time progress updates."""
+async def progress_stream(session_id: str, since: int = 0):
+    """SSE endpoint for real-time progress updates.
+
+    `since`: how many messages the page already shows (the progress page
+    renders the log so far), so only newer ones are sent — replaying from the
+    start printed every line twice.
+    """
     sessions = _get_sessions()
     session = sessions.get(session_id)
     if not session:
         raise HTTPException(404, "Session not found")
 
     async def event_stream():
-        last_idx = 0
+        last_idx = max(0, min(since, len(session.progress_messages)))
         last_state = None
         while True:
             if len(session.progress_messages) > last_idx:

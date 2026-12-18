@@ -19,6 +19,8 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import (
     TimeoutException,
     NoSuchElementException,
+    NoSuchWindowException,
+    InvalidSessionIdException,
     ElementNotInteractableException,
     UnexpectedAlertPresentException,
 )
@@ -420,10 +422,66 @@ def _ensure_live_window(driver) -> None:
         try:
             driver.switch_to.window(handle)
             driver.current_url
-            logger.info(f"[로그인] 닫힌 창에서 복구 | handle={handle[:12]}")
+            logger.info(f"[브라우저] 닫힌 창에서 복구 | handle={handle[:12]}")
             return
         except Exception:
             continue
+
+
+# What WebDriver says when the window, or the whole browser, is no longer there.
+_GONE_WORDS = (
+    "no such window", "target window already closed", "web view not found",
+    "invalid session id", "session deleted", "disconnected", "not connected to devtools",
+    "chrome not reachable", "browser has closed", "max retries exceeded",
+    "connection refused", "failed to establish a new connection",
+)
+
+
+def window_gone(exc: BaseException) -> bool:
+    """Did this error come from the window (or the browser) going away?
+
+    Those are worth recovering from; anything else is a page problem.
+    """
+    if isinstance(exc, (NoSuchWindowException, InvalidSessionIdException)):
+        return True
+    msg = str(exc).lower()
+    return any(w in msg for w in _GONE_WORDS)
+
+
+def _alive(driver) -> bool:
+    try:
+        driver.current_url
+        return True
+    except Exception:
+        return False
+
+
+def recover_window(driver) -> bool:
+    """Point the driver at a working window after its own was closed.
+
+    Another open window is used first, then a new tab in the same browser —
+    the login lives in the profile's cookies, so either carries on. False
+    means the browser itself is gone.
+    """
+    if _alive(driver):
+        return True
+    _ensure_live_window(driver)
+    try:
+        url = (driver.current_url or "").lower()
+    except Exception:
+        url = None      # nothing left to switch to — a new tab may still open
+    if url is not None and "thebell" in url:
+        return True
+    # What survived is Edge's own (a hidden new-tab prerender, about:blank):
+    # work in a proper tab instead.
+    try:
+        driver.switch_to.new_window("tab")
+        if _alive(driver):
+            logger.info("[브라우저] 닫힌 창 대신 새 탭을 열었습니다")
+            return True
+    except Exception:
+        pass
+    return url is not None and _alive(driver)
 
 
 def _looks_like_device_prompt(driver) -> bool:
@@ -1235,6 +1293,8 @@ def _navigate_to_section(driver, section_code: str) -> bool:
         driver.get(url)
         logger.info(f"{stage} 페이지 로드 완료 | elapsed={time.time()-t0:.1f}s")
     except Exception as e:
+        if window_gone(e):
+            raise       # not a slow page: the window is gone (crawl loop recovers)
         logger.warning(
             f"{stage} 페이지 로드 타임아웃 (부분 로드로 계속) | "
             f"error={type(e).__name__}: {str(e)[:200]} | elapsed={time.time()-t0:.1f}s"
@@ -1564,8 +1624,13 @@ def _crawl_current_page(driver, category_label: str) -> list[ArticleInfo]:
     return articles
 
 
-def _fetch_article_details(driver, articles: list[ArticleInfo], on_progress=None) -> None:
-    """Fetch publish dates and summaries for articles missing them by visiting detail pages."""
+def _fetch_article_details(driver, articles: list[ArticleInfo], on_progress=None,
+                           use_browser: bool = True) -> None:
+    """Fetch publish dates and summaries for articles missing them by visiting detail pages.
+
+    use_browser=False: the browser is gone, so stop after the HTTP pass —
+    the leftovers keep their list-page values (undated ones stay in).
+    """
     stage = "[크롤링:상세정보]"
     t0 = time.time()
     # Articles needing date OR summary
@@ -1609,6 +1674,9 @@ def _fetch_article_details(driver, articles: list[ArticleInfo], on_progress=None
         logger.info(f"{stage} 완료 (HTTP만으로 처리) | elapsed={elapsed:.1f}s")
         if on_progress:
             on_progress(f"상세정보 보완 완료 ({elapsed:.0f}초)")
+        return
+    if not use_browser:
+        logger.warning(f"{stage} 브라우저가 없어 {len(needs_detail)}개는 목록 정보로 둡니다")
         return
 
     logger.info(f"{stage} 브라우저 폴백 시작 | 대상={len(needs_detail)}개")
@@ -1782,9 +1850,7 @@ def _fetch_article_details(driver, articles: list[ArticleInfo], on_progress=None
             consecutive_errors += 1
             err_msg = str(e).lower()
             is_session_dead = (
-                "invalid session" in err_msg
-                or "disconnected" in err_msg
-                or "session deleted" in err_msg
+                window_gone(e)
                 or "unable to receive message from renderer" in err_msg
             )
             if is_session_dead or consecutive_errors >= 3:
@@ -1937,28 +2003,73 @@ async def crawl_all_categories(
     on_progress: callable | None = None,
     report: dict | None = None,
     plan: list[tuple[str, str]] | None = None,
+    relogin: callable | None = None,
 ) -> list[ArticleInfo]:
     """Crawl all target categories by navigating directly to section URLs.
 
     `plan` is the (label, code) lists to read, by default the ones chosen on
     the settings page (app/services/sections.py). `report`, when given, receives {"sections": [{label, code, count, error,
-    truncated}], "failed": [labels], "truncated": [labels], "crashed": bool} so
-    an unattended run can tell "no news" from "a section did not load".
+    truncated}], "failed": [labels], "truncated": [labels], "crashed": bool,
+    "browser_lost": bool, "reopened": bool} so an unattended run can tell "no
+    news" from "a section did not load".
+
+    A closed window costs at most the list being read: the crawl moves to
+    another window or a new tab and reads that list again. If the browser
+    itself is gone and `relogin` is given, it opens a fresh one once
+    (context.reopen_sync), logs in with relogin(driver) and carries on. Either
+    way the articles collected before are returned, never thrown away.
     """
 
     section_codes = list(plan) if plan is not None else sections.plan()
+    # Filled as the crawl goes, so even an unexpected failure returns what was read.
+    kept: dict = {"articles": [], "sections": []}
+
+    def say(msg: str) -> None:
+        if on_progress:
+            on_progress(msg)
 
     def _crawl_sync():
         stage = "[크롤링:전체]"
         t_total = time.time()
         driver = context.driver
-        all_articles: list[ArticleInfo] = []
+        all_articles: list[ArticleInfo] = kept["articles"]
         seen_ids = set()
         seen_titles = set()
 
         # Per-section tracking for summary
-        section_results = []  # list of (label, code, article_count, elapsed, error_msg)
+        section_results = kept["sections"]  # (label, code, article_count, elapsed, error_msg)
         truncated_sections: list[str] = []
+        reopened = False
+        browser_lost = False
+
+        def get_window_back(label: str) -> bool:
+            """The window went away while `label` was being read. Use another
+            one, or (once per crawl) open the browser again and log back in."""
+            nonlocal driver, reopened
+            if recover_window(driver):
+                logger.warning(f"{stage} 닫힌 창 대신 남은 창/새 탭으로 계속 | section={label}")
+                say(f"브라우저 창이 닫혀 새 탭에서 '{label}'부터 이어서 읽습니다")
+                return True
+            reopen = getattr(context, "reopen_sync", None)
+            if reopened or relogin is None or reopen is None:
+                return False
+            reopened = True
+            logger.warning(f"{stage} 브라우저 종료 — 새로 열고 다시 로그인 | section={label}")
+            say("⚠ 브라우저가 닫혀 새 창을 열고 다시 로그인합니다. "
+                "수집이 끝날 때까지 창을 닫지 마세요.")
+            try:
+                if not reopen():
+                    return False
+                driver = context.driver
+                if not relogin(driver):
+                    logger.error(f"{stage} 새 창에서 다시 로그인하지 못했습니다")
+                    return False
+            except Exception as e:
+                logger.error(f"{stage} 브라우저 다시 열기 실패 | {type(e).__name__}: {str(e)[:200]}")
+                return False
+            logger.info(f"{stage} 새 창 로그인 완료 — {label}부터 이어서 수집")
+            say(f"다시 로그인했습니다 — '{label}'부터 이어서 읽습니다")
+            return True
 
         logger.info(
             f"{stage} ===== 크롤링 시작 ===== | "
@@ -1966,32 +2077,57 @@ async def crawl_all_categories(
             f"sections={len(section_codes)}개"
         )
 
-        for label, code in section_codes:
+        i = 0
+        retried: set[int] = set()
+        while i < len(section_codes):
+            label, code = section_codes[i]
             t_section = time.time()
-            if on_progress:
-                on_progress(f"카테고리 수집 시작: {label}")
-
-            if not _navigate_to_section(driver, code):
-                elapsed_s = time.time() - t_section
-                error_msg = f"섹션 이동 실패 (Code={code})"
-                section_results.append((label, code, 0, elapsed_s, error_msg))
-                logger.error(f"{stage} {error_msg} | elapsed={elapsed_s:.1f}s")
-                if on_progress:
-                    on_progress(f"⚠ '{label}' {error_msg}")
-                continue
+            say(f"카테고리 수집 시작: {label}")
 
             sec_info: dict = {}
             try:
+                if not _navigate_to_section(driver, code):
+                    elapsed_s = time.time() - t_section
+                    error_msg = f"섹션 이동 실패 (Code={code})"
+                    section_results.append((label, code, 0, elapsed_s, error_msg))
+                    logger.error(f"{stage} {error_msg} | elapsed={elapsed_s:.1f}s")
+                    say(f"⚠ '{label}' {error_msg}")
+                    i += 1
+                    continue
                 articles = _crawl_section_sync(driver, label, date_from, date_to,
                                                on_progress, sec_info)
+                # A page turn into a closed window looks like the last page.
+                # Check, so the list is read again instead of cut short.
+                if not _alive(driver):
+                    raise NoSuchWindowException("window closed while reading the list")
             except Exception as e:
                 elapsed_s = time.time() - t_section
-                error_msg = f"섹션 크롤링 예외: {type(e).__name__}: {str(e)[:200]}"
-                section_results.append((label, code, 0, elapsed_s, error_msg))
-                logger.error(f"{stage} {error_msg} | elapsed={elapsed_s:.1f}s", exc_info=True)
-                if on_progress:
-                    on_progress(f"⚠ '{label}' 크롤링 오류: {type(e).__name__}")
-                continue
+                if not window_gone(e):
+                    error_msg = f"섹션 크롤링 예외: {type(e).__name__}: {str(e)[:200]}"
+                    section_results.append((label, code, 0, elapsed_s, error_msg))
+                    logger.error(f"{stage} {error_msg} | elapsed={elapsed_s:.1f}s", exc_info=True)
+                    say(f"⚠ '{label}' 크롤링 오류: {type(e).__name__}")
+                    i += 1
+                    continue
+                logger.warning(f"{stage} 창 닫힘 | section={label} | "
+                               f"{type(e).__name__}: {str(e)[:150]}")
+                say(f"⚠ '{label}'을(를) 읽는 중 브라우저 창이 닫혔습니다")
+                back = get_window_back(label)
+                if back and i not in retried:
+                    retried.add(i)
+                    continue        # the same list again, in the window we got back
+                section_results.append((label, code, 0, elapsed_s, "브라우저 창이 닫힘"))
+                if back:
+                    i += 1
+                    continue
+                browser_lost = True
+                for rest_label, rest_code in section_codes[i + 1:]:
+                    section_results.append((rest_label, rest_code, 0, 0.0, "브라우저가 닫혀 읽지 못함"))
+                missed = [l for l, _ in section_codes[i:]]
+                logger.error(f"{stage} 브라우저 종료 — 남은 목록 {len(missed)}개 건너뜀: {missed}")
+                say(f"⚠ 브라우저가 닫혀 {len(missed)}개 목록({', '.join(missed)})을 읽지 못했습니다. "
+                    f"앞서 모은 기사 {len(all_articles)}개로 계속합니다.")
+                break
 
             new_count = 0
             for a in articles:
@@ -2011,25 +2147,26 @@ async def crawl_all_categories(
                 f"{stage} 섹션 완료: {label} | 신규={new_count}개 (중복제외) | "
                 f"원본={len(articles)}개 | elapsed={elapsed_s:.1f}s"
             )
+            i += 1
 
         if len(all_articles) == 0:
-            msg = "전체 크롤링 결과 0개 — 로그인 만료, 봇 차단, 또는 사이트 구조 변경 가능성"
+            msg = ("브라우저가 닫혀 기사를 하나도 모으지 못했습니다" if browser_lost else
+                   "전체 크롤링 결과 0개 — 로그인 만료, 봇 차단, 또는 사이트 구조 변경 가능성")
             logger.error(f"{stage} {msg}")
-            if on_progress:
-                on_progress(f"⚠ {msg}")
+            say(f"⚠ {msg}")
         else:
             # Fetch dates for undated articles from detail pages
             # This may fail if browser session dies — that's OK,
             # we still return what we have (undated articles are kept)
             try:
-                _fetch_article_details(driver, all_articles, on_progress)
+                _fetch_article_details(driver, all_articles, on_progress,
+                                       use_browser=not browser_lost)
             except Exception as e:
                 logger.warning(
                     f"{stage} 상세정보 보완 중 오류 (수집된 기사는 유지) | "
                     f"error={type(e).__name__}: {str(e)[:200]}"
                 )
-                if on_progress:
-                    on_progress(f"⚠ 상세정보 보완 중 오류 — 수집된 기사는 유지됩니다")
+                say("⚠ 상세정보 보완 중 오류 — 수집된 기사는 유지됩니다")
 
             # Post-filter: ONLY remove articles with confirmed old dates
             # Articles without dates are ALWAYS kept (never risk missing)
@@ -2038,14 +2175,13 @@ async def crawl_all_categories(
                 a for a in all_articles
                 if not a.published_at or (date_from <= a.published_at <= date_to)
             ]
+            kept["articles"] = all_articles
             filtered_count = before_count - len(all_articles)
             if filtered_count > 0:
                 logger.info(f"{stage} 날짜 확인 후 범위 외 기사 {filtered_count}개 제거")
-                if on_progress:
-                    on_progress(f"날짜 확인 후 범위 외 기사 {filtered_count}개 제거")
+                say(f"날짜 확인 후 범위 외 기사 {filtered_count}개 제거")
 
-            if on_progress:
-                on_progress(f"전체 크롤링 완료: 총 {len(all_articles)}개 기사 수집")
+            say(f"전체 크롤링 완료: 총 {len(all_articles)}개 기사 수집")
 
         # ===== Final Summary =====
         total_elapsed = time.time() - t_total
@@ -2060,6 +2196,9 @@ async def crawl_all_categories(
             f"  섹션: 성공={len(success_sections)}/{len(section_codes)} | 실패={len(failed_sections)}/{len(section_codes)}",
             f"  총 기사: {len(all_articles)}개 (필터 전: {total_articles}개)",
         ]
+        if reopened or browser_lost:
+            summary_lines.append(f"  브라우저: 다시 열기={'예' if reopened else '아니오'} | "
+                                 f"끝까지 복구 못함={'예' if browser_lost else '아니오'}")
         for label, code, count, elapsed_s, err in section_results:
             status = f"✓ {count}개 ({elapsed_s:.1f}s)" if err is None else f"✗ {err} ({elapsed_s:.1f}s)"
             summary_lines.append(f"  [{code}] {label}: {status}")
@@ -2075,14 +2214,14 @@ async def crawl_all_categories(
                            "truncated": l in truncated_sections}
                           for l, c, n, _, err in section_results],
                 failed=[r[0] for r in failed_sections],
-                truncated=truncated_sections, crashed=False)
+                truncated=truncated_sections, crashed=False,
+                browser_lost=browser_lost, reopened=reopened)
 
-        if on_progress:
-            success_msg = f"크롤링 요약: {len(success_sections)}/{len(section_codes)} 섹션 성공, 총 {len(all_articles)}개 기사 ({total_elapsed:.0f}초)"
-            on_progress(success_msg)
-            if failed_sections:
-                fail_names = ", ".join(r[0] for r in failed_sections)
-                on_progress(f"⚠ 실패 섹션: {fail_names}")
+        success_msg = f"크롤링 요약: {len(success_sections)}/{len(section_codes)} 섹션 성공, 총 {len(all_articles)}개 기사 ({total_elapsed:.0f}초)"
+        say(success_msg)
+        if failed_sections:
+            fail_names = ", ".join(r[0] for r in failed_sections)
+            say(f"⚠ 실패 섹션: {fail_names}")
 
         return all_articles
 
@@ -2093,10 +2232,23 @@ async def crawl_all_categories(
             f"[크롤링:전체] 치명적 오류 | type={type(e).__name__} | "
             f"message={str(e)[:300]} | "
             f"date_range={date_from.strftime('%Y-%m-%d')}~{date_to.strftime('%Y-%m-%d')} | "
-            f"categories={len(section_codes)}개",
+            f"categories={len(section_codes)}개 | 그때까지 모은 기사={len(kept['articles'])}개",
             exc_info=True,
         )
+        # Whatever was read before the failure is still good news.
+        got = list(kept["articles"])
+        try:
+            got = [a for a in got
+                   if not a.published_at or (date_from <= a.published_at <= date_to)]
+        except Exception:
+            pass        # keep them all rather than fail a second time
+        done = {r[0] for r in kept["sections"] if r[4] is None}
         if report is not None:
-            report.update(sections=[], failed=[l for l, _ in section_codes],
-                          truncated=[], crashed=True, error=f"{type(e).__name__}: {str(e)[:200]}")
-        return []
+            report.update(
+                sections=[{"label": l, "code": c, "count": n, "error": err, "truncated": False}
+                          for l, c, n, _, err in kept["sections"]],
+                failed=[l for l, _ in section_codes if l not in done],
+                truncated=[], crashed=True, error=f"{type(e).__name__}: {str(e)[:200]}")
+        if got:
+            say(f"⚠ 수집 중 오류가 났지만 그때까지 모은 기사 {len(got)}개는 그대로 씁니다")
+        return got

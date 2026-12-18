@@ -12,6 +12,7 @@ from selenium.common.exceptions import InvalidSessionIdException, TimeoutExcepti
 from app.config import settings
 from app.models.schemas import ArticleInfo, ArticleWithContent
 from app.services.browser import SeleniumContext
+from app.services.crawler import recover_window, window_gone
 from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -510,6 +511,15 @@ def _fetch_articles_sync(
         except LoginExpired:
             note(article, "로그인 필요(유료 화면)")
         except (InvalidSessionIdException, WebDriverException) as e:
+            if window_gone(e) and recover_window(driver):
+                # Only the window was closed: carry on in the one we got
+                # back, and give this article its second go at the end.
+                logger.warning(f"기사 창이 닫혀 다른 창에서 계속 | {article.title[:40]}")
+                if on_progress:
+                    on_progress("⚠ 브라우저 창이 닫혀 새 탭에서 이어서 받습니다. "
+                                "끝날 때까지 창을 닫지 마세요.")
+                retry.append(article)
+                continue
             session_died = True
             elapsed = time.time() - start_time
             logger.error(
@@ -528,19 +538,24 @@ def _fetch_articles_sync(
     for article in retry:
         if on_progress:
             on_progress(f"다시 시도: {article.title[:30]}...")
-        try:
-            r = one(article)
-        except LoginExpired:
-            note(article, "로그인 필요(유료 화면)")
-            continue
-        except (InvalidSessionIdException, WebDriverException):
-            session_died = True
-            note(article, "브라우저 종료")
-            continue
-        if r:
-            results.append(r)
-        else:
-            note(article, "PDF 생성 실패")
+        r = None
+        for attempt in (1, 2):
+            try:
+                r = one(article)
+            except LoginExpired:
+                note(article, "로그인 필요(유료 화면)")
+                break
+            except (InvalidSessionIdException, WebDriverException) as e:
+                if attempt == 1 and window_gone(e) and recover_window(driver):
+                    continue        # the window was closed; once more in the new one
+                session_died = True
+                note(article, "브라우저 종료")
+                break
+            if r:
+                results.append(r)
+            else:
+                note(article, "PDF 생성 실패")
+            break
 
     order = {a.id: n for n, a in enumerate(articles)}
     results.sort(key=lambda r: order.get(r.info.id, 0))

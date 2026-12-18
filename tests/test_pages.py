@@ -115,3 +115,26 @@ def test_each_page_renders_in_the_pixel_ui(session, client, status, path, expect
 def test_an_unknown_session_is_a_404(client):
     for path in ("/review/nope", "/review-index/nope", "/progress/nope", "/result/nope"):
         assert client.get(path).status_code == 404
+
+
+def test_the_progress_log_is_not_printed_twice(session, client):
+    """The page renders the log so far; the stream must send only what is
+    newer (it used to replay all of it, so every line appeared twice)."""
+    msgs = ["로그인 성공! (5초)", "Deal: 81개 수집 완료 (9초)", "크롤링 완료: 81개 기사"]
+    s = session(SessionStatus.CRAWL_DONE, progress_messages=list(msgs))
+    html = client.get(f"/progress/{s.session_id}").text
+    assert all(m in html for m in msgs)
+    assert f"?since=${{SHOWN}}" in html and "const SHOWN = 3;" in html
+
+    body = client.get(f"/api/progress/{s.session_id}?since=3").text
+    assert not any(f"data: {m}" in body for m in msgs)
+    assert "event: done\ndata: crawl_done" in body
+
+    body = client.get(f"/api/progress/{s.session_id}?since=2").text
+    assert "data: 크롤링 완료: 81개 기사" in body and "data: Deal" not in body
+    # Pages that draw nothing first still get everything.
+    body = client.get(f"/api/progress/{s.session_id}").text
+    assert all(f"data: {m}" in body for m in msgs)
+    # A count from a stale page cannot skip past the end or go negative.
+    assert "event: done" in client.get(f"/api/progress/{s.session_id}?since=99").text
+    assert "data: 로그인 성공" in client.get(f"/api/progress/{s.session_id}?since=-5").text

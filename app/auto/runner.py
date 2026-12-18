@@ -178,7 +178,8 @@ class Browser:
 
 async def _do_crawl(browser: Browser, date_from: datetime, date_to: datetime, report: dict):
     from app.services.crawler import crawl_all_categories
-    return await crawl_all_categories(browser.ctx, date_from, date_to, None, report)
+    return await crawl_all_categories(browser.ctx, date_from, date_to, None, report,
+                                      relogin=browser.relogin)
 
 
 async def _do_recommend(articles: list[ArticleInfo]):
@@ -376,6 +377,16 @@ async def _crawl_with_retry(r: _Run, date_from: datetime, date_to: datetime):
     logger.warning(f"[자동] 수집이 불완전합니다 (기사 {len(articles)}건, 실패 섹션 "
                    f"{report.get('failed')}) — {CRAWL_RETRY_WAIT:.0f}초 뒤 다시 수집")
     await asyncio.sleep(CRAWL_RETRY_WAIT)
+    if report.get("browser_lost"):
+        # The browser went away for good: the retry needs a new one. If that
+        # cannot log in, the first attempt's articles are still the answer.
+        logger.warning("[자동] 브라우저가 종료되어 새로 열고 다시 수집합니다")
+        await r.browser.close()
+        try:
+            await r.browser.ensure()
+        except Exception as e:
+            logger.error(f"[자동] 브라우저를 다시 열지 못해 첫 수집 결과로 진행 | {e}")
+            return articles, report
     report2: dict = {}
     articles2 = await _do_crawl(r.browser, date_from, date_to, report2)
     first = (len(report.get("failed") or []), -len(articles))
