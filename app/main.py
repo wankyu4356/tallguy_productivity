@@ -1,4 +1,5 @@
 import asyncio
+import os
 import shutil
 import time
 import webbrowser
@@ -75,9 +76,11 @@ async def lifespan(app: FastAPI):
     await browser_manager.start()
     logger.info("Application started")
 
+    # --background (start at sign-in) stays in the tray without a window.
     url = f"http://localhost:{settings.PORT}"
-    logger.info(f"Opening browser: {url}")
-    webbrowser.open(url)
+    if os.environ.get("CLIPPER_OPEN_BROWSER", "1") != "0":
+        logger.info(f"Opening browser: {url}")
+        webbrowser.open(url)
 
     yield
     await browser_manager.stop()
@@ -94,13 +97,21 @@ app.mount(
 templates = create_templates()
 
 app.include_router(health.router)
+
+
+@app.get("/api/ping")
+async def ping():
+    """Lets a second copy of the app find this one (app/utils/instance.py)."""
+    return {"app": "TheBellNewsClipper", "pid": os.getpid()}
+
 app.include_router(setup_router.router)
 app.include_router(clipper.router)
 
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
-    if not settings.is_configured:
+    # First run (or an update that added setup steps): the setup wizard first.
+    if not settings.is_configured or not settings.ONBOARDED:
         return RedirectResponse("/setup", status_code=307)
 
     from app.services.business_day import get_clipping_window

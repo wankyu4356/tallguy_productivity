@@ -92,6 +92,8 @@ def main() -> int:
                "--hidden-import", "app.routers.setup",
                "--collect-submodules", "app.auto",
                "--hidden-import", "app.utils.secrets",
+               "--hidden-import", "app.tray", "--hidden-import", "pystray._win32",
+               "--windowed",
                str(ROOT / "launcher.py")]
 
     print("빌드 시작... (몇 분 걸립니다)\n")
@@ -113,7 +115,8 @@ def _report(target: Path) -> None:
         print(f"  크기: {target.stat().st_size / 1_000_000:.0f} MB")
     print("  보호: 소스(.py) 미포함 · 바이트코드 -OO 컴파일 · 심볼 제거")
     print("=" * 56)
-    print("\n실행하면 브라우저가 열리고, 첫 화면에서 Claude API 키를 입력하면 됩니다.")
+    print("\n실행하면 트레이(작업 표시줄 오른쪽 아래)에 Clawd 아이콘이 생기고 브라우저가 열립니다.")
+    print("처음 실행하면 설정 화면에서 API 키·더벨 계정·기기 인증 파일을 차례로 입력합니다.")
 
 
 if __name__ == "__main__":

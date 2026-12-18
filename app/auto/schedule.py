@@ -22,7 +22,23 @@ def _command(flag: str) -> str:
 
 
 def _schtasks(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["schtasks", *args], capture_output=True, text=True)
+    # CREATE_NO_WINDOW: the tray app has no console, and a console program
+    # started from it would otherwise flash a window of its own.
+    return subprocess.run(["schtasks", *args], capture_output=True, text=True,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def status() -> dict:
+    """Whether the daily tasks are registered (asked of the Task Scheduler)."""
+    if sys.platform != "win32":
+        return {"available": False, "installed": False, "time": settings.AUTO_RUN_TIME}
+    try:
+        found = {name: _schtasks("/Query", "/TN", name).returncode == 0
+                 for name in (TASK_RUN, TASK_CHECK)}
+    except OSError:
+        found = {}
+    return {"available": True, "installed": bool(found) and all(found.values()),
+            "time": settings.AUTO_RUN_TIME}
 
 
 def plan(run_time: str | None = None) -> list[tuple[str, str, str]]:

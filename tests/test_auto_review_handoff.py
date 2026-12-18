@@ -24,6 +24,7 @@ def held(monkeypatch, tmp_path):
         monkeypatch.setattr(settings, name, tmp_path / sub)
     monkeypatch.setattr(settings, "DELIVERY_DIR", str(tmp_path / "share"))
     monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(settings, "ONBOARDED", True)
     monkeypatch.setattr(notify, "send", lambda *a, **k: {"webhook": "ok"})
     main.sessions.clear()
 

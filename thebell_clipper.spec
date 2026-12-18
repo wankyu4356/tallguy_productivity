@@ -50,6 +50,10 @@ hiddenimports = [
     "app.auto.notify", "app.auto.deliver", "app.auto.preflight", "app.auto.schedule",
     "app.utils.secrets", "app.services.outputs", "app.services.learned",
     "app.services.eval_store", "app.services.llm_usage", "app.services.prompts",
+    # Tray app (background run, first-run setup).
+    "app.tray", "app.utils.console", "app.utils.instance", "app.utils.autostart",
+    "app.services.device_key",
+    "pystray", "pystray._win32", "PIL.Image", "PIL.IcoImagePlugin", "PIL.PngImagePlugin",
     # selenium >= 4.28 resolves webdriver.Edge lazily through importlib, so
     # these never show up in the import graph. Named explicitly so a failure
     # of collect_submodules below can't silently drop the browser.
@@ -82,7 +86,8 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "numpy", "pytest", "IPython", "test", "tests"],
+    excludes=["tkinter", "matplotlib", "numpy", "pytest", "IPython", "test", "tests",
+              "pystray._xorg", "pystray._gtk", "pystray._appindicator", "pystray._darwin"],
     noarchive=False,       # keep modules inside the packed archive
     optimize=2,            # -OO: strip docstrings + asserts from bytecode
 )
@@ -105,7 +110,9 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=True,
+    # Windowed: the app lives in the system tray. Command-line flags
+    # (--auto-status, ...) borrow the caller's console (app/utils/console.py).
+    console=False,
     disable_windowed_traceback=True,   # don't dump tracebacks/paths to viewers
     argv_emulation=False,
     target_arch=None,

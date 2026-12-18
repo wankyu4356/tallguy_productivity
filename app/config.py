@@ -5,7 +5,16 @@ from pydantic_settings import BaseSettings
 
 from app.utils.paths import data_path, env_file
 
-DEFAULT_CLAUDE_MODEL = "claude-sonnet-5"
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
+
+# What the setup page offers: (model id, name, one-line note). Any other id can
+# still be typed in by hand.
+MODEL_CHOICES = (
+    ("claude-sonnet-5-5", "Sonnet 5.5", "추천 · 빠르고 정확해요"),
+    ("claude-opus-5-5", "Opus 5.5", "가장 꼼꼼해요 · 비용 약 2배"),
+    ("claude-haiku-5-5", "Haiku 5.5", "가장 싸고 빨라요 · 분류 품질은 확인 필요"),
+    ("claude-sonnet-5", "Sonnet 5", "이전 기본값"),
+)
 
 _RETIRED_MODELS = {
     "claude-sonnet-4-20250514": DEFAULT_CLAUDE_MODEL,
@@ -22,6 +31,13 @@ class Settings(BaseSettings):
     # TheBell credentials
     THEBELL_ID: str = ""
     THEBELL_PW: str = ""
+    # This PC's thebell device key: the contents of ejqpffhrmdls.tbl, uploaded
+    # on the setup page. When set, login answers the page's security-program
+    # check with it, so the program need not be installed (or registered) here.
+    THEBELL_DEVICE_KEY: str = ""
+
+    # Set when the first-run setup has been completed once.
+    ONBOARDED: bool = False
 
     # Claude API
     ANTHROPIC_API_KEY: str = ""
@@ -138,13 +154,18 @@ class Settings(BaseSettings):
         return bool(self.THEBELL_ID and self.THEBELL_PW)
 
     @property
+    def has_device_key(self) -> bool:
+        return bool(self.THEBELL_DEVICE_KEY.strip())
+
+    @property
     def is_configured(self) -> bool:
         """True once the app has everything it needs to run."""
         return bool(self.ANTHROPIC_API_KEY)
 
 
 # Values kept in the Windows Credential Manager instead of .env when available.
-SECRET_FIELDS = ("ANTHROPIC_API_KEY", "THEBELL_PW", "SMTP_PASSWORD", "NOTIFY_WEBHOOK_URL")
+SECRET_FIELDS = ("ANTHROPIC_API_KEY", "THEBELL_PW", "THEBELL_DEVICE_KEY",
+                 "SMTP_PASSWORD", "NOTIFY_WEBHOOK_URL")
 
 
 def _overlay_secrets(s: Settings) -> Settings:
@@ -164,13 +185,13 @@ def _overlay_secrets(s: Settings) -> Settings:
 settings = _overlay_secrets(Settings())
 
 
-def reload_settings() -> Settings:
+def reload_settings(env_path: Path | None = None) -> Settings:
     """Re-read .env after the setup page writes it, updating `settings` in place.
 
     Callers hold a reference to the module-level `settings` object, so the
     values are copied onto it rather than rebinding the name.
     """
-    fresh = _overlay_secrets(Settings())
+    fresh = _overlay_secrets(Settings(_env_file=str(env_path)) if env_path else Settings())
     for name in fresh.__class__.model_fields:
         object.__setattr__(settings, name, getattr(fresh, name))
     return settings

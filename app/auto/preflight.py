@@ -44,26 +44,40 @@ def run() -> list[Gate]:
                       ", ".join(notify.configured()) or "설정 없음 — 실패해도 알림이 가지 않습니다",
                       blocking=False))
 
-    # The security program and this PC's key. An account exempt from the device
-    # check logs in without either, so these warn rather than stop the run.
-    running = crawler.cert_agent_running()
-    gates.append(Gate("더벨 보안프로그램", running,
-                      "실행 중" if running else
-                      f"응답 없음 ({crawler.CERT_AGENT_BASE}) — Windows 서비스 "
-                      f"'{crawler.CERT_AGENT_SERVICE}'를 확인해 주세요", blocking=False))
-    if running:
-        key = crawler.cert_agent_key()
-        if not key:
-            gates.append(Gate("기기 인증키", False,
-                              "이 PC는 아직 더벨에 등록되지 않았습니다 — Edge에서 한 번 직접 로그인해 주세요",
-                              blocking=False))
-        else:
-            fp, old = _key_fingerprint(key), state.load_state().get("cert_key_fp")
-            state.save_state(cert_key_fp=fp)
-            gates.append(Gate("기기 인증키", not old or old == fp,
-                              "변동 없음" if not old or old == fp else
-                              "기기 인증키가 지난 실행과 다릅니다 — 보안프로그램 재설치 여부를 확인해 주세요",
-                              blocking=False))
+    # The device check. A key file uploaded on the setup page answers it by
+    # itself; otherwise the security program and this PC's key. An account
+    # exempt from the check logs in without either, so these only warn.
+    if settings.has_device_key:
+        from app.services import device_key
+        desc = device_key.describe(settings.THEBELL_DEVICE_KEY)
+        fp, old = _key_fingerprint(settings.THEBELL_DEVICE_KEY.strip()), state.load_state().get("cert_key_fp")
+        state.save_state(cert_key_fp=fp)
+        gates.append(Gate("기기 인증키", True,
+                          "설정 화면에서 등록한 파일 사용"
+                          + (f" (발급 {desc['issued']})" if desc["issued"] else "")
+                          + ("" if not old or old == fp else " — 지난 실행과 다른 키입니다"),
+                          blocking=False))
+    else:
+        running = crawler.cert_agent_running()
+        gates.append(Gate("더벨 보안프로그램", running,
+                          "실행 중" if running else
+                          f"응답 없음 ({crawler.CERT_AGENT_BASE}) — 설정 화면에서 기기 인증 파일"
+                          f"(ejqpffhrmdls.tbl)을 등록하거나 Windows 서비스 "
+                          f"'{crawler.CERT_AGENT_SERVICE}'를 확인해 주세요", blocking=False))
+        if running:
+            key = crawler.cert_agent_key()
+            if not key or key == crawler.CERT_AGENT_NO_KEY:
+                gates.append(Gate("기기 인증키", False,
+                                  "이 PC는 아직 더벨에 등록되지 않았습니다 — 설정 화면에서 기기 인증 "
+                                  "파일을 등록하거나 Edge에서 한 번 직접 로그인해 주세요",
+                                  blocking=False))
+            else:
+                fp, old = _key_fingerprint(key), state.load_state().get("cert_key_fp")
+                state.save_state(cert_key_fp=fp)
+                gates.append(Gate("기기 인증키", not old or old == fp,
+                                  "변동 없음" if not old or old == fp else
+                                  "기기 인증키가 지난 실행과 다릅니다 — 보안프로그램 재설치 여부를 확인해 주세요",
+                                  blocking=False))
 
     # Has thebell changed the login page this app drives?
     try:

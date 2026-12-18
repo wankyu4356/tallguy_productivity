@@ -890,10 +890,18 @@ def _auto_login_sync(driver, on_progress: callable | None = None) -> bool:
     logger.info(f"{stage} 시작 | user_id={user_id[:3]}***")
     _load_login_page(driver)
 
-    # Which way can the device check go? The page has already asked the agent
-    # from this browser; its label says whether that worked.
+    # Which way can the device check go? A key file uploaded on the setup page
+    # wins: the page's two questions to the security program are answered
+    # with it — what the program itself would reply from that same file — so
+    # the program need not be installed here. Otherwise the page has already
+    # asked the agent from this browser; its label says whether that worked.
     replies = None
-    if _browser_reaches_agent(driver):
+    device_key = (settings.THEBELL_DEVICE_KEY or "").strip()
+    if device_key:
+        replies = {"/INSTALL": "INSTALLED", "/GETCERTKEY": device_key}
+        last_login["path"] = "file"
+        logger.info(f"{stage} 등록한 기기 인증 파일로 진행 (인증키 {len(device_key)}자)")
+    elif _browser_reaches_agent(driver):
         last_login["path"] = "site"
         logger.info(f"{stage} 브라우저 → 보안프로그램 연결 확인 — 더벨 로그인 그대로 진행")
     else:

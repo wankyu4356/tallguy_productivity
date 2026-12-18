@@ -116,10 +116,23 @@ if "!NEED_INSTALL!"=="1" (
 echo.
 
 REM ---- 4. 실행 -----------------------------------------------------------
+REM 트레이(작업 표시줄 오른쪽 아래)에서 백그라운드로 실행합니다.
+set "VENV_PYW=%REPO%.venv\Scripts\pythonw.exe"
+if exist "%VENV_PYW%" (
+    "%VENV_PY%" -c "import pystray" >nul 2>&1
+    if not errorlevel 1 (
+        echo [4/4] 시작합니다. 브라우저가 열리고 트레이에 Clawd 아이콘이 생깁니다.
+        echo       브라우저를 닫아도 계속 실행됩니다. 끝낼 때는 트레이 아이콘 메뉴의 [종료].
+        echo       이 창은 잠시 뒤 저절로 닫힙니다.
+        start "" "%VENV_PYW%" "%REPO%launcher.py"
+        timeout /t 4 >nul
+        exit /b 0
+    )
+)
 echo [4/4] 시작합니다. 브라우저가 자동으로 열립니다.
 echo       종료하려면 이 창을 닫거나 Ctrl+C 를 누르세요.
 echo.
-"%VENV_PY%" "%REPO%launcher.py"
+"%VENV_PY%" "%REPO%launcher.py" --console
 
 echo.
 echo 프로그램이 종료되었습니다.

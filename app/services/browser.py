@@ -201,7 +201,8 @@ def kill_orphans(profile_dir: Path) -> int:
             out = subprocess.run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                 capture_output=True, text=True, timeout=30,
-                env={**os.environ, "TB_PROFILE": marker})
+                env={**os.environ, "TB_PROFILE": marker},
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             killed = len([l for l in out.stdout.split() if l.strip().isdigit()])
         else:
             out = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True, timeout=10)
@@ -236,6 +237,7 @@ class BrowserManager:
         self._experimental: dict = {}
         self._started: bool = False
         self._edge_version: str = ""
+        self._warmup: asyncio.Task | None = None
 
     async def start(self):
         self._base_args = [
@@ -254,6 +256,15 @@ class BrowserManager:
             "prefs": dict(_LOCAL_ACCESS_PREFS),
         }
 
+        # The warm-up runs in the background: it can take many seconds (Edge
+        # starting, EdgeDriver downloading the first time), and the app's
+        # window should not wait for it. The first browser anyone asks for
+        # waits instead (new_context below).
+        self._warmup = asyncio.create_task(self._warm_up())
+        self._started = True
+        logger.info("BrowserManager started")
+
+    async def _warm_up(self) -> None:
         # Warm-up WITHOUT the persistent profile. The warm-up only triggers the
         # Selenium Manager / EdgeDriver download. Using the persistent profile
         # here would leave a lock that blocks the real (profiled) browser from
@@ -268,11 +279,15 @@ class BrowserManager:
         except Exception as e:
             logger.warning(f"Browser warm-up failed: {e}")
 
-        self._started = True
-        logger.info("BrowserManager started")
-
     async def stop(self):
         self._started = False
+        task, self._warmup = self._warmup, None
+        if task is not None and not task.done():
+            # Let it finish and quit its Edge rather than leave one running.
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=15)
+            except Exception:
+                task.cancel()
         logger.info("BrowserManager stopped")
 
     async def new_context(self, headless: bool | None = None,
@@ -288,6 +303,8 @@ class BrowserManager:
         """
         if not self._started:
             raise RuntimeError("BrowserManager not started. Call start() first.")
+        if self._warmup is not None and not self._warmup.done():
+            await asyncio.shield(self._warmup)
         eff_headless = settings.BROWSER_HEADLESS if headless is None else headless
         driver = await asyncio.to_thread(self._create_driver, eff_headless, True, profile_dir)
         driver.set_page_load_timeout(settings.NAVIGATION_TIMEOUT_MS / 1000)

@@ -1,17 +1,23 @@
-"""First-run setup: let the user supply credentials from the web UI.
+"""First-run setup and the settings page.
 
 The packaged executable ships without a .env file, so rather than failing at
-startup the app sends the user here and writes the file for them.
+startup the app sends the user here: a short wizard the first time (Claude API
+key, thebell account, the device key file, a few settings), the same page as
+a settings screen afterwards. Everything is written to .env next to the app;
+on Windows the secrets go to the Credential Manager instead.
 """
 from __future__ import annotations
 
 import asyncio
+import re
+import sys
 
-from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, File, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from app.config import DEFAULT_CLAUDE_MODEL, reload_settings, settings
+from app.config import DEFAULT_CLAUDE_MODEL, MODEL_CHOICES, reload_settings, settings
+from app.services import device_key
 from app.utils.logging import get_logger
 from app.utils.paths import app_dir, env_file
 from app.utils.templating import create_templates
@@ -20,15 +26,35 @@ logger = get_logger(__name__)
 router = APIRouter()
 templates = create_templates()
 
-# Only these keys are writable from the UI.
-_EDITABLE = ("ANTHROPIC_API_KEY", "THEBELL_ID", "THEBELL_PW", "CLAUDE_MODEL")
+# Keys this page manages, in the order .env lists them. Anything else already
+# in the file is kept below them untouched.
+_MANAGED = ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "THEBELL_ID", "THEBELL_PW",
+            "THEBELL_DEVICE_KEY", "AUTO_RUN_TIME", "DELIVERY_DIR", "ONBOARDED")
+# Written even when empty, so the file shows where they go.
+_ALWAYS = ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "THEBELL_ID", "THEBELL_PW")
+_COMMENTS = {
+    "THEBELL_ID": "# 더벨 로그인 (입력하면 자동 로그인, 비우면 브라우저에서 직접 로그인)",
+    "THEBELL_DEVICE_KEY": "# 더벨 기기 인증키 (ejqpffhrmdls.tbl 내용 — 설정 화면에서 파일로 올리세요)",
+    "AUTO_RUN_TIME": "# 자동 클리핑",
+}
+_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.\-]{2,63}$")
+
+
+def _bad(message: str, status: int = 400) -> JSONResponse:
+    return JSONResponse({"ok": False, "status": "error", "message": message}, status_code=status)
 
 
 class SetupRequest(BaseModel):
+    # Empty means "keep what is saved" — the page never shows stored secrets.
     ANTHROPIC_API_KEY: str = ""
     THEBELL_ID: str = ""
     THEBELL_PW: str = ""
     CLAUDE_MODEL: str = ""
+    # None means "not on this form"; "" clears DELIVERY_DIR.
+    AUTO_RUN_TIME: str | None = None
+    DELIVERY_DIR: str | None = None
+    ONBOARDED: bool | None = None
 
 
 def _read_env() -> dict[str, str]:
@@ -68,32 +94,43 @@ def _protect_secrets(values: dict[str, str]) -> list[str]:
     return moved
 
 
-def _write_env(updates: dict[str, str]) -> None:
-    """Merge `updates` into .env, keeping any keys we don't manage."""
+def _write_env(updates: dict[str, str], clear: tuple[str, ...] = ()) -> None:
+    """Merge `updates` into .env (empty values are ignored), blank the keys in
+    `clear`, and keep every key this page doesn't manage."""
+    from app.utils import secrets
+
     values = _read_env()
     values.update({k: v for k, v in updates.items() if v})
+    for name in clear:
+        values[name] = ""
+        secrets.delete(name)      # or the credential store would refill it
     _protect_secrets(values)
 
     lines = [
         "# 더벨 News Clipper 설정",
         "# 이 파일은 설정 화면에서 자동으로 생성됩니다.",
+        "# Windows에서는 API 키·비밀번호·기기 인증키를 자격 증명 관리자에 따로 보관합니다.",
         "",
-        f"ANTHROPIC_API_KEY={values.get('ANTHROPIC_API_KEY', '')}",
-        "",
-        "# 더벨 로그인 (입력하면 자동 로그인, 비우면 브라우저에서 직접 로그인)",
-        f"THEBELL_ID={values.get('THEBELL_ID', '')}",
-        f"THEBELL_PW={values.get('THEBELL_PW', '')}",
-        "",
-        f"CLAUDE_MODEL={values.get('CLAUDE_MODEL', DEFAULT_CLAUDE_MODEL)}",
     ]
-    for key, val in values.items():
-        if key not in _EDITABLE:
-            lines.append(f"{key}={val}")
+    values.setdefault("CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL)
+    for key in _MANAGED:
+        if key not in values and key not in _ALWAYS:
+            continue
+        if key in _COMMENTS:
+            lines += ["", _COMMENTS[key]]
+        lines.append(f"{key}={values.get(key, '')}")
+    others = [f"{k}={v}" for k, v in values.items() if k not in _MANAGED]
+    if others:
+        lines += [""] + others
 
     path = env_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     logger.info(f"설정 저장: {path}")
+
+
+def _reload() -> None:
+    reload_settings(env_file())
 
 
 def _mask(value: str) -> str:
@@ -104,29 +141,162 @@ def _mask(value: str) -> str:
     return f"{value[:7]}{'•' * 12}{value[-4:]}"
 
 
-@router.get("/setup", response_class=HTMLResponse)
-async def setup_page(request: Request):
-    return templates.TemplateResponse(request, "setup.html", {
+def _page_context() -> dict:
+    return {
         "configured": settings.is_configured,
+        "onboarded": settings.ONBOARDED,
         "api_key_masked": _mask(settings.ANTHROPIC_API_KEY),
         "thebell_id": settings.THEBELL_ID,
         "has_thebell_pw": bool(settings.THEBELL_PW),
+        "device": device_key.describe(settings.THEBELL_DEVICE_KEY),
+        "device_file_name": device_key.FILE_NAME,
         "claude_model": settings.CLAUDE_MODEL,
+        "model_choices": MODEL_CHOICES,
+        "auto_run_time": settings.AUTO_RUN_TIME,
+        "delivery_dir": settings.DELIVERY_DIR,
+        "is_windows": sys.platform == "win32",
         "env_path": str(env_file()),
         "app_dir": str(app_dir()),
-    })
+    }
+
+
+@router.get("/setup", response_class=HTMLResponse)
+async def setup_page(request: Request, wizard: int = 0):
+    ctx = _page_context()
+    # The wizard the first time (or on request); the settings sheet afterwards.
+    ctx["wizard"] = bool(wizard) or not (settings.is_configured and settings.ONBOARDED)
+    return templates.TemplateResponse(request, "setup.html", ctx)
 
 
 @router.post("/api/setup")
 async def save_setup(body: SetupRequest):
-    updates = {k: getattr(body, k).strip() for k in _EDITABLE}
-    _write_env(updates)
-    reload_settings()
+    updates = {k: (getattr(body, k) or "").strip()
+               for k in ("ANTHROPIC_API_KEY", "THEBELL_ID", "THEBELL_PW", "CLAUDE_MODEL")}
+    clear: tuple[str, ...] = ()
+    if updates["CLAUDE_MODEL"] and not _MODEL_RE.match(updates["CLAUDE_MODEL"]):
+        return _bad("모델 이름 형식이 올바르지 않아요 (예: claude-sonnet-5-5).")
+    if body.AUTO_RUN_TIME is not None and body.AUTO_RUN_TIME.strip():
+        if not _TIME_RE.match(body.AUTO_RUN_TIME.strip()):
+            return _bad("자동 클리핑 시각은 24시간 HH:MM 형식이에요 (예: 10:10).")
+        updates["AUTO_RUN_TIME"] = body.AUTO_RUN_TIME.strip()
+    if body.DELIVERY_DIR is not None:
+        if body.DELIVERY_DIR.strip():
+            updates["DELIVERY_DIR"] = body.DELIVERY_DIR.strip()
+        else:
+            clear += ("DELIVERY_DIR",)
+    if body.ONBOARDED is not None:
+        if body.ONBOARDED and not (updates["ANTHROPIC_API_KEY"] or settings.ANTHROPIC_API_KEY):
+            return _bad("Claude API 키를 먼저 입력해 주세요.")
+        updates["ONBOARDED"] = "true" if body.ONBOARDED else "false"
+    _write_env(updates, clear)
+    _reload()
     return {
+        "ok": True,
         "status": "ok",
         "configured": settings.is_configured,
+        "onboarded": settings.ONBOARDED,
         "env_path": str(env_file()),
     }
+
+
+# --- thebell device key ------------------------------------------------------
+
+@router.post("/api/setup/device-key")
+async def upload_device_key(file: UploadFile = File(...)):
+    data = await file.read(device_key.MAX_BYTES + 1)
+    try:
+        info = device_key.parse(data)
+    except ValueError as e:
+        return _bad(str(e))
+    _write_env({"THEBELL_DEVICE_KEY": info.key})
+    _reload()
+    if settings.THEBELL_DEVICE_KEY.strip() != info.key:
+        return _bad("인증키를 저장하지 못했어요. 앱 폴더에 쓸 수 있는지 확인해 주세요.", 500)
+    notes = []
+    name = (file.filename or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    if name and name.lower() != device_key.FILE_NAME:
+        notes.append(f"파일 이름이 {device_key.FILE_NAME} 가 아니에요. 맞는 파일인지 한 번 더 확인해 주세요.")
+    if not info.usual_shape:
+        notes.append("인증키 모양이 평소와 달라요. 로그인이 안 되면 파일을 다시 확인해 주세요.")
+    logger.info(f"기기 인증키 등록 ({len(info.key)}자{', 발급 ' + info.issued.strftime('%Y-%m-%d') if info.issued else ''})")
+    return {"ok": True, **device_key.describe(info.key), "notes": notes}
+
+
+@router.delete("/api/setup/device-key")
+async def delete_device_key():
+    _write_env({}, clear=("THEBELL_DEVICE_KEY",))
+    _reload()
+    logger.info("기기 인증키 삭제")
+    return {"ok": True, **device_key.describe("")}
+
+
+@router.get("/api/setup/device-status")
+async def device_status():
+    """The stored key (described, never returned) and this PC's security program."""
+    from app.services import crawler
+
+    running = await asyncio.to_thread(crawler.cert_agent_running)
+    registered = None
+    if running:
+        key = await asyncio.to_thread(crawler.cert_agent_key)
+        registered = bool(key) and key != crawler.CERT_AGENT_NO_KEY
+    return {"file": device_key.describe(settings.THEBELL_DEVICE_KEY),
+            "agent": {"running": running, "registered": registered}}
+
+
+# --- the daily unattended run and start-at-sign-in ---------------------------
+
+class ScheduleRequest(BaseModel):
+    enabled: bool
+    time: str | None = None
+
+
+@router.get("/api/setup/schedule")
+async def schedule_status():
+    from app.auto import schedule
+    return await asyncio.to_thread(schedule.status)
+
+
+@router.post("/api/setup/schedule")
+async def set_schedule(body: ScheduleRequest):
+    from app.auto import schedule
+
+    run_time = (body.time or "").strip()
+    if run_time:
+        if not _TIME_RE.match(run_time):
+            return _bad("자동 클리핑 시각은 24시간 HH:MM 형식이에요 (예: 10:10).")
+        _write_env({"AUTO_RUN_TIME": run_time})
+        _reload()
+    if sys.platform != "win32":
+        return _bad("자동 클리핑 예약은 Windows에서만 할 수 있어요.")
+    lines = await asyncio.to_thread(
+        schedule.install if body.enabled else schedule.uninstall,
+        *((settings.AUTO_RUN_TIME,) if body.enabled else ()))
+    ok = all(not line.startswith("실패") for line in lines)
+    for line in lines:
+        logger.info(f"자동 클리핑 예약: {line}")
+    return {"ok": ok, "lines": lines, **(await asyncio.to_thread(schedule.status))}
+
+
+class ToggleRequest(BaseModel):
+    enabled: bool
+
+
+@router.get("/api/setup/autostart")
+async def autostart_status():
+    from app.utils import autostart
+    return {"available": autostart.available(), "enabled": autostart.is_enabled()}
+
+
+@router.post("/api/setup/autostart")
+async def set_autostart(body: ToggleRequest):
+    from app.utils import autostart
+    if not autostart.available():
+        return _bad("Windows 시작 시 실행은 Windows에서만 설정할 수 있어요.")
+    ok = await asyncio.to_thread(autostart.set_enabled, body.enabled)
+    if not ok:
+        return _bad("설정을 바꾸지 못했어요. 다시 시도해 주세요.", 500)
+    return {"ok": True, "available": True, "enabled": body.enabled}
 
 
 class TestRequest(BaseModel):
