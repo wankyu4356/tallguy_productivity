@@ -60,7 +60,7 @@ class ClassifiedOutput(BaseModel):
     is_fallback: bool = False  # True if LLM classification failed
     fallback_reason: str = ""  # 실패 원인
     # Articles the model left out, parked under the fallback heading
-    # (taxonomy.FALLBACK_CODE: "M&A와 자본시장 > 기타 자본시장 동향").
+    # (taxonomy.FALLBACK_CODE: "기타 IB 동향").
     unclassified_count: int = 0
 
 

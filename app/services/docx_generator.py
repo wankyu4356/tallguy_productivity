@@ -69,22 +69,18 @@ def generate_docx(
 
     Layout (the headings come from app/services/taxonomy.py):
     (더벨) Daily News Clipping <date>
-    1. 유암코와 매각 추진 피투자회사
-       A. 유암코
-          (1) article title
-       B. 원매자 동향과 매각 대상 업황
-          (1) article title
-    2. 피투자회사 동향
-       A. 피투자회사 업종 동향
-          - 반도체
-            (1) article title
-    3. 부실기업과 구조조정
+    1. 인수/투자유치
+       (1) article title
+    2. 투자회수
        해당 기사 없음
     ...
+    7. 포트폴리오 산업별 동향
+       A. 반도체
+          (1) article title
 
-    All six categories always print, so their numbers mean the same thing
-    every day. Subcategories and items print only when they hold an article,
-    lettered in order of what is printed.
+    Every category always prints, so its number means the same thing every
+    day. Subcategories (and the items of trees saved by older versions) print
+    only when they hold an article, lettered in order of what is printed.
     """
     articles_map = {a.info.id: a for a in articles}
 
@@ -113,9 +109,9 @@ def generate_docx(
     doc.add_paragraph()  # Blank line
 
     # Fixed indent levels (cm)
-    _INDENT_CAT = Cm(0)       # 1. 유암코와 매각 추진 피투자회사
-    _INDENT_SUB = Cm(0.8)     # A. 유암코
-    _INDENT_ITEM = Cm(1.6)    # - 반도체
+    _INDENT_CAT = Cm(0)       # 1. 인수/투자유치
+    _INDENT_SUB = Cm(0.8)     # A. 반도체
+    _INDENT_ITEM = Cm(1.6)    # - item (trees saved by older versions)
     _INDENT_ART_L1 = Cm(0.8)  # articles filed on a category itself
     _INDENT_ART_L2 = Cm(1.6)  # articles under subcategory
     _INDENT_ART_L3 = Cm(2.4)  # articles under sub-item

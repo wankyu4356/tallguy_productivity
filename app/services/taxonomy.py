@@ -1,10 +1,14 @@
 """UAMCO's table of contents — the one place the clipping taxonomy is defined.
 
-Six categories, from the team's search-query workbook (뉴스클리핑 검색식,
-"카테고리" sheet). The industry headings under "피투자회사 업종 동향" come
-from a fixed catalog (INDUSTRIES); which of them appear is chosen with
-checkboxes on the settings page and saved as TOC_INDUSTRIES in .env (empty =
-the ones marked default below).
+Seven headings, in the order the report prints them:
+
+  1. 인수/투자유치   2. 투자회수   3. 기타 IB 동향   4. 채권
+  5. PF/건설부동산   6. 은행       7. 포트폴리오 산업별 동향
+
+The first six are fixed and hold their articles directly. The seventh is
+split by the industries of UAMCO's portfolio, chosen from a fixed catalog
+(INDUSTRIES) with checkboxes on the settings page and saved as TOC_INDUSTRIES
+in .env (empty = the ones marked default below), with 기타 업종 last.
 
 Everything else is derived from the current table, `current()`: the codes the
 model answers with (and the JSON-schema enum that holds it to them), the empty
@@ -24,35 +28,33 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from app.models.schemas import (
-    ClassificationCategory, ClassificationSubcategory, ClassificationSubItem,
+    ClassificationCategory, ClassificationSubcategory,
 )
 
 # Bump when the fixed headings change. Eval records carry it, and learning
 # from past review edits only uses records made under the same version; within
 # it, each edit is still checked path by path against the current table, so a
 # different industry selection drops only the edits it no longer has room for.
-VERSION = "uamco-2026-12"
+VERSION = "uamco-ib-2026-12"
 
-
-@dataclass(frozen=True)
-class Item:
-    code: str
-    name: str
-    desc: str
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
 @dataclass(frozen=True)
 class Sub:
+    code: str
     name: str
-    code: str | None = None          # None when the subcategory is split into items
     desc: str = ""
-    items: tuple[Item, ...] = ()
 
 
 @dataclass(frozen=True)
 class Category:
+    """A heading of the report. With a code it holds articles itself;
+    otherwise they go in its subheadings."""
     name: str
-    subs: tuple[Sub, ...]
+    code: str | None = None
+    desc: str = ""
+    subs: tuple[Sub, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -125,8 +127,9 @@ DEFAULT_INDUSTRIES: tuple[Industry, ...] = tuple(i for i in INDUSTRIES if i.defa
 # Always last under the industry heading: what is related but has no heading
 # of its own. With no industry selected it is the heading itself.
 ETC_CODE = "ind_etc"
-_ETC = Item(ETC_CODE, "기타 업종", "피투자회사와 관련 있는 그 밖의 업종 동향")
-_INDUSTRY_SUB = "피투자회사 업종 동향"
+INDUSTRY_HEADING = "포트폴리오 산업별 동향"
+_ETC = Sub(ETC_CODE, "기타 업종",
+           "위 업종에 없는 산업의 업황과 기업 소식 (관심 목록 회사의 업종이거나 유암코 업무와 관련 있는 것)")
 
 # Codes earlier versions used, for watchlists saved by them.
 LEGACY_CODES = {"ind_consumer": "ind_cosmetics"}
@@ -171,74 +174,39 @@ def industry_for_topic(title: str) -> str:
 
 # --- the fixed headings --------------------------------------------------------
 
-_HEAD = Category("유암코와 매각 추진 피투자회사", (
-    Sub("유암코", "uamco",
-        "유암코(연합자산관리)가 인수·매각·투자·출자·운용 주체로 나오거나, 실적·인사·펀드 결성 등 자사 이야기"),
-    Sub("매각 추진 피투자회사", "sale_portfolio",
-        "관심 목록의 매각 추진 회사가 주인공: 매각 절차, 원매자, 실적, 노사"),
-    Sub("원매자 동향과 매각 대상 업황", "sale_market",
-        "매각 추진 회사의 업종에서 인수를 검토하는 기업(원매자 후보)의 움직임과 그 업종의 업황(선가·수주·수요)"),
-))
-_PORTFOLIO = "피투자회사 동향"
-_PORTFOLIO_SUBS = (
-    Sub("Buy-out 피투자회사", "buyout",
-        "관심 목록의 Buy-out 피투자회사가 주인공 (매각 추진 회사 제외)"),
-    Sub("기타 피투자회사", "portfolio_other",
-        "관심 목록의 그 밖의 피투자회사가 주인공"),
-)
-_TAIL = (
-    Category("부실기업과 구조조정", (
-        Sub("부실 징후와 유동성 위기", "distress",
-            "신용등급 하향, 감사의견 거절, 계속기업 불확실성, 자본잠식, 어음 부도, 기한이익상실, 자금난"),
-        Sub("회생·파산과 워크아웃", "insolvency",
-            "회생절차·법정관리 신청과 개시 결정, 파산, 워크아웃·자율협약, 채권단 협의, 부실징후기업 선정"),
-        Sub("구조조정 기업 M&A", "cr_deal",
-            "회생·워크아웃·채권단 관리 기업의 매각과 인수, 스토킹호스, 인가 전 M&A, 회생계획 인가, P플랜, ARS"),
-        Sub("부동산 PF와 건설", "pf",
-            "PF 부실, 브릿지론, PF 사업장·PF 채권 매각과 공매, PF 정상화, 건설사 법정관리, 책임준공"),
-        Sub("업종 구조조정", "industry_cr",
-            "석유화학·철강 등 정부 주도 업종 재편, 설비 감축, 채권단 지원"),
-        Sub("NPL 매각과 금융권 건전성", "npl",
-            "은행·2금융권 부실채권(NPL) 매각 입찰과 낙찰, 연체율, 고정이하여신비율"),
-    )),
-    Category("구조조정 법령과 판례", (
-        Sub("구조조정·도산 법제와 판례", "law_cr",
-            "기촉법·워크아웃 제도, 채무자회생법·DIP 금융·회생법원 실무, 도산 관련 판결(회생채권·출자전환), "
-            "기업활력법·사업재편 승인·구조조정 세제"),
-        Sub("사모펀드·M&A·채권 회수 법제", "law_market",
-            "사모펀드 규제(LBO·차입 규제, 기관전용 사모펀드), 의무공개매수·이사 충실의무 등 상장사 M&A 법제, "
-            "채권추심·대부업·개인채무자보호법 등 채권 회수 법제"),
-    )),
-    Category("M&A와 자본시장", (
-        Sub("사모펀드 인수·매각", "pe_deal", "사모펀드(PEF)가 사거나 파는 거래"),
-        Sub("경영권 매각과 입찰", "sale_process",
-            "매물로 나온 기업, 매각 착수, 예비·본입찰, 우선협상대상자, 대기업 계열사·사업부·비핵심 자산 매각"),
-        Sub("거래 종결과 인수금융", "closing",
-            "주식매매계약(SPA) 체결, 잔금 납입, 거래 종결, 인수금융 조달·리파이낸싱·리캡"),
-        Sub("메자닌과 유상증자", "mezz",
-            "전환사채(CB)·교환사채(EB)·상환전환우선주(RCPS)·제3자배정 유상증자, 사모펀드 참여 건 우선"),
-        Sub("투자금 회수", "exit", "블록딜, 구주매출, IPO를 통한 회수, 엑시트"),
-        Sub("기타 자본시장 동향", "market_etc", "위 어디에도 맞지 않는 금융·자본시장 기사"),
-    )),
-    Category("협업 운용사와 NPL 경쟁사", (
-        Sub("Co-GP 파트너 운용사", "partners",
-            "관심 목록의 공동 운용(Co-GP) 파트너 운용사와 그 펀드의 동향"),
-        Sub("NPL 투자사", "npl_peers",
-            "NPL 투자사(F&I 계열사, 캠코 등) 자체의 매입 실적·자금 조달·점유율·조직"),
-        Sub("구조조정 펀드", "cr_funds",
-            "기업구조혁신펀드, PF 정상화 펀드 등 구조조정 펀드 조성과 운용사 선정"),
-    )),
+FIXED: tuple[Category, ...] = (
+    Category("인수/투자유치", "deal",
+             "기업·사업부·지분의 인수와 경영권 거래(매각 착수, 예비·본입찰, 우선협상대상자, 주식매매계약, "
+             "거래 종결, 인수금융), 회생·워크아웃 기업의 M&A, 기업의 투자 유치(프리IPO·시리즈 투자, "
+             "제3자배정 유상증자, CB·EB·RCPS 등 메자닌)"),
+    Category("투자회수", "exit",
+             "사모펀드·VC·유암코 등 재무적 투자자가 투자한 회사나 지분을 팔아 회수하는 거래: "
+             "포트폴리오 매각(엑시트)과 그 입찰, 블록딜, IPO 구주매출, 리캡·배당을 통한 회수, 펀드 만기와 청산"),
+    Category("기타 IB 동향", "ib_etc",
+             "IPO·상장 추진과 유상증자, 펀드 결성과 출자(연기금·공제회·정책 펀드, 기업구조혁신펀드), "
+             "증권사·운용사의 IB 사업과 실적, 부실 징후와 회생·워크아웃 등 기업 구조조정 절차, "
+             "자본시장·구조조정 법령과 제도, 그 밖에 다른 목차에 맞지 않는 IB·자본시장 기사"),
+    Category("채권", "bond",
+             "회사채·여전채·CP·전단채·신종자본증권 발행과 수요예측, 금리와 스프레드, "
+             "신용등급 변화, 크레딧 시장과 채권 투자, 차환"),
+    Category("PF/건설부동산", "pf_re",
+             "부동산 PF(브릿지론, 본PF, PF 부실과 사업장 매각, PF 정상화 펀드), 건설사의 수주·실적·유동성·"
+             "신용등급·워크아웃·법정관리, 책임준공, 부동산 개발과 매매, 리츠와 부동산 펀드"),
+    Category("은행", "bank",
+             "은행·금융지주의 실적·자본·건전성(연체율, 고정이하여신), 부실채권(NPL) 매각 입찰과 "
+             "NPL 투자사(○○F&I, 캠코 등), 은행의 기업 대출과 출자, 저축은행·캐피탈 등 2금융권 건전성"),
 )
 
 # Where an article goes when nobody could place it (the model skipped it, or
 # classification failed outright).
-FALLBACK_CODE = "market_etc"
+FALLBACK_CODE = "ib_etc"
 
 
-def _industry_sub(industries: tuple[Industry, ...]) -> Sub:
+def _industry_category(industries: tuple[Industry, ...]) -> Category:
     if not industries:
-        return Sub(_INDUSTRY_SUB, ETC_CODE, "피투자회사와 관련 있는 업종 동향")
-    return Sub(_INDUSTRY_SUB, items=tuple(Item(i.code, i.name, i.desc) for i in industries) + (_ETC,))
+        return Category(INDUSTRY_HEADING, ETC_CODE, "포트폴리오 회사와 그 업종의 업황·기업 소식")
+    return Category(INDUSTRY_HEADING,
+                    subs=tuple(Sub(i.code, i.name, i.desc) for i in industries) + (_ETC,))
 
 
 class Toc:
@@ -246,48 +214,39 @@ class Toc:
 
     def __init__(self, industries: tuple[Industry, ...]):
         self.industries = tuple(industries)
-        self.categories: tuple[Category, ...] = (
-            _HEAD,
-            Category(_PORTFOLIO, _PORTFOLIO_SUBS + (_industry_sub(self.industries),)),
-            *_TAIL,
-        )
-        # (code, category, sub, item_or_None) for every place an article can go.
+        self.categories: tuple[Category, ...] = (*FIXED, _industry_category(self.industries))
+        # (code, category, sub_or_None) for every place an article can go.
         self._leaves = tuple(
-            (item.code, cat, sub, item) if item else (sub.code, cat, sub, None)
-            for cat in self.categories for sub in cat.subs
-            for item in (sub.items or (None,)))
+            (cat.code, cat, None) if cat.code else (sub.code, cat, sub)
+            for cat in self.categories for sub in (cat.subs or (None,)))
         self.codes: tuple[str, ...] = tuple(code for code, *_ in self._leaves)
         self._rank = {code: i for i, code in enumerate(self.codes)}
-        self._paths = {code: f"{cat.name} > {sub.name}" + (f" > {item.name}" if item else "")
-                       for code, cat, sub, item in self._leaves}
+        self._paths = {code: cat.name + (f" > {sub.name}" if sub else "")
+                       for code, cat, sub in self._leaves}
 
     def rank(self, code: str) -> int:
         """Position of a code in reading order (unknown codes last)."""
         return self._rank.get(code, len(self.codes))
 
     def path_of(self, code: str) -> str:
-        """"Category > Sub[ > Item]" — the same string the review page records."""
+        """"Category[ > Sub]" — the same string the review page records."""
         return self._paths[code]
 
     def placement_to_code(self) -> dict[str, str]:
-        """Review-page path → code. A subcategory that is split into items can
-        still receive an article directly on the review page; that counts as
-        its last item (the "기타" one)."""
+        """Review-page path → code. A heading that is split into subheadings
+        can still receive an article directly on the review page; that counts
+        as its last subheading (the "기타" one)."""
         out = {path: code for code, path in self._paths.items()}
         for cat in self.categories:
-            for sub in cat.subs:
-                if sub.items:
-                    out[f"{cat.name} > {sub.name}"] = sub.items[-1].code
+            if cat.subs:
+                out[cat.name] = cat.subs[-1].code
         return out
 
     def empty_tree(self) -> list[ClassificationCategory]:
         """A fresh tree with every heading and no articles."""
         return [
             ClassificationCategory(name=cat.name, subcategories=[
-                ClassificationSubcategory(
-                    name=sub.name,
-                    sub_items=[ClassificationSubItem(name=i.name) for i in sub.items])
-                for sub in cat.subs])
+                ClassificationSubcategory(name=sub.name) for sub in cat.subs])
             for cat in self.categories
         ]
 
@@ -303,18 +262,13 @@ class Toc:
             cat = cats.get(cat_def.name)
             if cat is None:
                 continue
+            if cat_def.code:
+                out[cat_def.code] = cat.articles
+                continue
             subs = {s.name: s for s in cat.subcategories}
             for sub_def in cat_def.subs:
-                sub = subs.get(sub_def.name)
-                if sub is None:
-                    continue
-                if not sub_def.items:
-                    out[sub_def.code] = sub.articles
-                    continue
-                items = {i.name: i for i in sub.sub_items}
-                for item_def in sub_def.items:
-                    if item_def.name in items:
-                        out[item_def.code] = items[item_def.name].articles
+                if sub_def.name in subs:
+                    out[sub_def.code] = subs[sub_def.name].articles
         return out
 
     def order(self, slot: dict[str, list[str]]) -> list[str]:
@@ -325,13 +279,12 @@ class Toc:
         """The taxonomy as the model reads it: headings, [code] and what goes there."""
         lines = []
         for n, cat in enumerate(self.categories, 1):
+            if cat.code:
+                lines.append(f"{n}. {cat.name} [{cat.code}]: {cat.desc}")
+                continue
             lines.append(f"{n}. {cat.name}")
-            for letter, sub in zip("ABCDEFGHIJ", cat.subs):
-                if sub.items:
-                    lines.append(f"   {letter}. {sub.name}")
-                    lines.extend(f"      - {i.name} [{i.code}]: {i.desc}" for i in sub.items)
-                else:
-                    lines.append(f"   {letter}. {sub.name} [{sub.code}]: {sub.desc}")
+            lines.extend(f"   {letter}. {sub.name} [{sub.code}]: {sub.desc}"
+                         for letter, sub in zip(LETTERS, cat.subs))
         return "\n".join(lines)
 
     def headings(self) -> str:
@@ -339,9 +292,7 @@ class Toc:
         lines = []
         for n, cat in enumerate(self.categories, 1):
             lines.append(f"{n}. {cat.name}")
-            for letter, sub in zip("ABCDEFGHIJ", cat.subs):
-                lines.append(f"   {letter}. {sub.name}")
-                lines.extend(f"      - {i.name}" for i in sub.items)
+            lines.extend(f"   {letter}. {sub.name}" for letter, sub in zip(LETTERS, cat.subs))
         return "\n".join(lines)
 
 

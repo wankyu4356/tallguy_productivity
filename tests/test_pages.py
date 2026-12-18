@@ -62,21 +62,20 @@ def test_the_result_tree_lists_every_article_including_ones_filed_under_a_catego
 
 
 def test_the_result_tree_shows_what_the_documents_show(session, client):
-    """Every category, but only the headings that hold an article, lettered in order."""
+    """Every category, but only the subheadings that hold an article, lettered in order."""
     tree = taxonomy.empty_tree()
     slot = taxonomy.slots(tree)
-    slot["sale_market"].append("a0")
-    slot["ind_semi"].append("a1")
-    slot["exit"].append("a2")
+    slot["deal"].append("a0")
+    slot["exit"].append("a1")
+    slot["ind_env"].append("a2")
     s = session(SessionStatus.DONE, selected_ids=IDS[:3],
                 classification=ClassifiedOutput(categories=tree, article_order=IDS[:3]),
                 articles_with_content=[ArticleWithContent(info=a) for a in ARTS[:3]])
     html = client.get(f"/result/{s.session_id}").text
-    assert html.count('class="cat-1"') == 6
-    assert "A. 원매자 동향과 매각 대상 업황" in html and "A. 유암코" not in html
-    assert "A. 피투자회사 업종 동향" in html and "- 반도체" in html and "- 항공 부품" not in html
-    assert "A. 투자금 회수" in html and "B. " not in html
-    assert html.count("해당 기사 없음") == 3
+    assert html.count('class="cat-1"') == 7
+    assert "1. 인수/투자유치" in html and "2. 투자회수" in html and "7. 포트폴리오 산업별 동향" in html
+    assert "A. 환경·폐기물" in html and "반도체" not in html and "B. " not in html
+    assert html.count("해당 기사 없음") == 4
 
 
 def test_home_suggests_uploading_the_team_workbook_until_there_is_one(client, monkeypatch):

@@ -210,16 +210,14 @@ def _build_index_pdf(
     Format:
         콘텐츠
         ─────────────────────────────
-        1. 유암코와 매각 추진 피투자회사
-          A. 유암코
+        1. 인수/투자유치
         기사 제목 ··················· 페이지
-        2. 피투자회사 동향
-          A. 피투자회사 업종 동향
-            - 반도체
-        기사 제목 ··················· 페이지
-        3. 부실기업과 구조조정
+        2. 투자회수
           해당 기사 없음
         ...
+        7. 포트폴리오 산업별 동향
+          A. 반도체
+        기사 제목 ··················· 페이지
 
     With date_str set, every page gets a running head (UAMCO CI, title,
     date) and, with paper, the paper-coloured background.
@@ -325,14 +323,14 @@ def _build_index_pdf(
             return any(aid in articles_map for aid in ids)
 
         for cat_idx, cat in enumerate(classification.categories, 1):
-            # Category header: "1. 유암코와 매각 추진 피투자회사"
+            # Category header: "1. 인수/투자유치"
             elements.append(Paragraph(
                 f'<font name="{F.text_medium}" color="{CLAY_TEXT_HEX}">{cat_idx}.</font>'
                 f'&nbsp;{xml_escape(cat.name)}', cat_style))
             subs = [sub for sub in cat.subcategories
                     if has(sub.articles) or any(has(si.articles) for si in sub.sub_items)]
             for sub_idx, sub in enumerate(subs):
-                # Subcategory header: "A. 유암코"
+                # Subcategory header: "A. 반도체"
                 elements.append(Paragraph(
                     f"{chr(ord('A') + sub_idx)}. {xml_escape(sub.name)}", subcat_style))
                 for si in sub.sub_items:

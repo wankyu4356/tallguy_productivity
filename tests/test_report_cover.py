@@ -36,11 +36,11 @@ def _text(pdf: bytes, page: int = 0) -> str:
 def test_cover_is_one_page_with_headline_sections_and_counts():
     pdf = report_cover.render(report_cover.Cover(
         date_str="2026.12.18", total=45, pages=128,
-        sections=[("유암코와 매각 추진 피투자회사", 3), ("부실기업과 구조조정", 0)]))
+        sections=[("인수/투자유치", 3), ("포트폴리오 산업별 동향", 0)]))
     assert len(PdfReader(io.BytesIO(pdf)).pages) == 1
     flat = _text(pdf).replace(" ", "")
     for piece in ("2026년12월18일금요일", "더벨뉴스클리핑", "DailyNews", "Clipping",
-                  "45건·128쪽", "01유암코와매각추진피투자회사3", "02부실기업과구조조정—"):
+                  "45건·128쪽", "01인수/투자유치3", "02포트폴리오산업별동향—"):
         assert piece in flat, piece
 
 
@@ -72,12 +72,12 @@ def test_cover_copes_with_no_sections_and_odd_dates():
 def test_sections_count_only_articles_in_the_report():
     tree = taxonomy.empty_tree()
     slot = taxonomy.slots(tree)
-    slot["sale_market"] += ["a1", "a2"]
+    slot["deal"] += ["a1", "a2"]
     slot["ind_semi"] += ["a3"]
     result = ClassifiedOutput(categories=tree, article_order=["a1", "a2", "a3"])
     counts = dict(report_cover.sections(result, {"a1", "a3"}))
-    assert counts[tree[0].name] == 1 and counts[tree[1].name] == 1
-    assert sum(counts.values()) == 2 and len(counts) == len(tree)
+    assert counts["인수/투자유치"] == 1 and counts["포트폴리오 산업별 동향"] == 1
+    assert sum(counts.values()) == 2 and len(counts) == len(tree) == 7
 
 
 # ---------------------------------------------------------------------------
@@ -97,7 +97,7 @@ def _article_pdf(path: Path, pages: int) -> Path:
 def _report(tmp_path: Path, pages: dict[str, int]):
     tree = taxonomy.empty_tree()
     slot = taxonomy.slots(tree)
-    codes = ["uamco", "ind_semi", "exit"]
+    codes = ["deal", "exit", "ind_semi"]           # reading order
     arts = []
     for (aid, count), code in zip(pages.items(), codes):
         slot[code].append(aid)

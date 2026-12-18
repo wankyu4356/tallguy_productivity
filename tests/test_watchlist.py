@@ -119,10 +119,12 @@ def test_naver_query_syntax(query, expected):
     assert watchlist._query_terms(query) == expected
 
 
-def test_topic_terms_become_hints_for_their_heading():
+def test_topic_terms_become_hints_by_kind():
     hints = watchlist.parse_workbook(_workbook())["hints"]
     assert set(hints) == {"sale_market", "ind_semi", "ind_etc", "cr_funds"}
     assert hints["ind_semi"] == [{"terms": ["반도체 패키징", "웨이퍼"], "must": ["수주"], "exclude": []}]
+    # Topics of the team's restructuring, law and M&A categories are not kept.
+    assert "신용등급 하향" not in str(hints)
 
 
 def test_the_company_sheet_alone_is_enough():
@@ -174,21 +176,25 @@ def test_prompt_block_lists_groups_cautions_and_hints():
     watchlist.import_workbook(_workbook(), "x.xlsx")
     block = watchlist.prompt_block()
     assert "## 유암코 관심 목록 (팀 검색식 엑셀 · 피투자회사 2026-12-01, 검색식 2026-12-10)" in block
-    assert "자사 [uamco]: 유암코, 연합자산관리" in block
-    assert "매각 추진 피투자회사 [sale_portfolio]:\n- 한빛정밀 (한빛정밀공업) — 정밀가공, 금형" in block
+    assert "자사: 유암코, 연합자산관리" in block
+    assert "매각 추진 피투자회사:\n- 한빛정밀 (한빛정밀공업) — 정밀가공, 금형" in block
     assert "- 가온소재 (GO소재) — 양극재, 전구체 [주의: GO소재 표기는 다른 뜻일 수 있음]" in block
     assert "- 나래푸드 — 가공식품 [주의: '식품' 맥락일 때만; 같은 이름의 다른 회사가 있음]" in block
     assert "- 미르테크 [주의: 회사가 특정되지 않음]" in block
-    assert "Co-GP 파트너 운용사 [partners]: 다솜빛PE(다솜빛프라이빗에쿼티), 노을인베스트먼트, 보람인베스트먼트" in block
-    assert "NPL 투자사 [npl_peers]: 하늘F&I(하늘F&I대부)" in block
-    hint_lines = block.split("팀 검색식의 분류별 검색어", 1)[1].splitlines()[1:]
-    assert hint_lines == ["- sale_market: 정밀가공 업황·금형 수주", "- ind_semi: 반도체 패키징·웨이퍼 +수주",
-                          "- ind_etc: 신소재 업황", "- cr_funds: 기업구조혁신펀드"]
+    assert "Co-GP 파트너 운용사: 다솜빛PE(다솜빛프라이빗에쿼티), 노을인베스트먼트, 보람인베스트먼트" in block
+    assert "NPL 투자사: 하늘F&I(하늘F&I대부)" in block
+    hint_lines = block.split("팀 검색식의 검색어", 1)[1].splitlines()[1:]
+    assert hint_lines == ["- 매각 추진 회사의 원매자 후보·업황: 정밀가공 업황·금형 수주",
+                          "- 구조조정 펀드: 기업구조혁신펀드",
+                          "- ind_semi: 반도체 패키징·웨이퍼 +수주", "- ind_etc: 신소재 업황"]
+    # The heading codes of the report are the classification rules' business, not the list's.
+    for code in ("deal", "exit", "bank", "[sale", "[uamco"):
+        assert code not in block
 
 
 def test_without_a_list_the_model_is_told_to_rely_on_the_article():
     block = watchlist.prompt_block()
-    assert "아직 등록되지 않았습니다" in block and "sale_portfolio" in block
+    assert "아직 등록되지 않았습니다" in block and "관심 목록 회사로 봅니다" in block
 
 
 class _Stub:
@@ -220,11 +226,11 @@ def stub(monkeypatch, tmp_path):
 
 async def test_both_model_calls_read_the_list_from_the_cached_system_prompt(stub):
     watchlist.import_workbook(_workbook(), "x.xlsx")
-    s = stub({"items": [{"n": 1, "c": "sale_portfolio", "t": 1}]})
+    s = stub({"items": [{"n": 1, "c": "exit", "t": 1}]})
     arts = [ArticleWithContent(info=ArticleInfo(id="a1", title="한빛정밀 매각 본입찰", url="https://x/1",
                                                 category="Deal"), content="본문")]
     result = await lc.classify_articles(arts)
-    assert result.categories[0].subcategories[1].articles == ["a1"]
+    assert result.categories[1].name == "투자회수" and result.categories[1].articles == ["a1"]
     system = s.calls[0]["system"]
     assert system[-1]["cache_control"] == {"type": "ephemeral"}
     assert "- 한빛정밀 (한빛정밀공업)" in system[0]["text"]

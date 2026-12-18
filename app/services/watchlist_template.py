@@ -1,7 +1,7 @@
 """A blank watchlist workbook to fill in, in the shape watchlist.parse_workbook reads.
 
-Built on request instead of shipped as a file: the headings come from the
-current table of contents and industry catalog, and every company in it is a
+Built on request instead of shipped as a file: the industry topics come from
+the industries chosen on the settings page, and every company in it is a
 made-up example marked "(예시)", which the reader skips. Nothing from the
 team's own workbook is in here.
 """
@@ -16,26 +16,21 @@ EXAMPLE = "(예시)"
 TAGS = ("TFT", "B", "B-", "기타")
 BLANK_ROWS = 60
 
-# Topic number → heading: one row per heading the app reads or the team searches.
-# Category 2 is read by its title (company groups, "업종 ..."), so it is built
-# from the catalog below.
+# The topics the app reads (watchlist._TOPIC_KINDS), numbered as the team's
+# workbook numbers them: (No, 세부 주제, 앱에서 쓰는 곳). Category 2 is read by
+# its title (company groups, "업종 ..."), so its industry rows are built from
+# the industries chosen on the settings page.
 _TOPICS = (
-    ("1-01", "uamco"), ("1-02", "sale_portfolio"), ("1-03", "sale_market"),
-    ("3-01", "distress"), ("3-03", "insolvency"), ("3-04", "cr_deal"), ("3-08", "pf"),
-    ("3-10", "industry_cr"), ("3-11", "npl"),
-    ("4-01", "law_cr"), ("4-04", "law_market"),
-    ("5-01", "pe_deal"), ("5-02", "sale_process"), ("5-04", "closing"), ("5-05", "mezz"),
-    ("5-06", "exit"),
-    ("6-01", "partners"), ("6-04", "npl_peers"), ("6-05", "cr_funds"),
+    ("1-01", "유암코", "유암코 이름"),
+    ("1-02", "매각 추진 피투자회사", "회사 이름"),
+    ("1-03", "매각 추진 회사의 원매자 후보·업황", "참고 검색어"),
+    ("2-01", "Buy-out 피투자회사", "회사 이름"),
+    ("2-02", "기타 피투자회사", "회사 이름"),
+    ("6-01", "Co-GP 파트너 운용사", "운용사 이름"),
+    ("6-04", "NPL 투자사", "투자사 이름"),
+    ("6-05", "구조조정 펀드", "참고 검색어"),
 )
-# What the app does with a topic's search terms (the rest only serve the
-# team's own news searches).
-_USE = {
-    "uamco": "유암코 이름", "sale_portfolio": "회사 이름", "buyout": "회사 이름",
-    "portfolio_other": "회사 이름", "partners": "운용사 이름", "npl_peers": "투자사 이름",
-    "sale_market": "분류 참고어", "cr_funds": "분류 참고어",
-}
-_PREFILLED = {"uamco": "유암코 | 연합자산관리 | UAMCO"}
+_PREFILLED = {"1-01": "유암코 | 연합자산관리 | UAMCO"}
 
 INK, INK_2, INK_3 = "2B2118", "5C4A3A", "7E6C59"
 CLAY, CLAY_SOFT, LEAF, SUN, SKY = "D97757", "FBE6DA", "3E8E4F", "E9B949", "49B6E5"
@@ -43,15 +38,11 @@ PAPER, LINE = "FBF6EC", "E3D5BE"
 
 
 def _topic_rows(toc: taxonomy.Toc) -> list[tuple[str, str, str, str]]:
-    """(No, 세부 주제, 네이버 검색식, 앱에서 쓰는 곳) for every heading."""
-    leaf = lambda code: toc.path_of(code).rsplit(" > ", 1)[-1]   # noqa: E731
+    """(No, 세부 주제, 네이버 검색식, 앱에서 쓰는 곳) for every topic the app reads."""
     rows = []
-    for no, code in _TOPICS:
-        if code in toc.codes:
-            rows.append((no, leaf(code), _PREFILLED.get(code, ""), _USE.get(code, "")))
-        if no == "1-03":           # category 2 sits between 1 and 3
-            rows.append(("2-01", "Buy-out 피투자회사", "", _USE["buyout"]))
-            rows.append(("2-02", "기타 피투자회사", "", _USE["portfolio_other"]))
+    for no, topic, use in _TOPICS:
+        rows.append((no, topic, _PREFILLED.get(no, ""), use))
+        if no == "2-02":
             for i, ind in enumerate(toc.industries, start=3):
                 rows.append((f"2-{i:02d}", f"업종 {ind.name}", "", "업종 참고어"))
     return rows
@@ -124,7 +115,7 @@ def build(today: date | None = None) -> bytes:
         ("3", "사업 내용 · 키워드", "같은 이름의 다른 회사와 헷갈리지 않게 업종 단어를 쉼표로 적어요(최대 5개). "
          "회사를 특정하기 어려우면 사업 내용에 '특정하지 못함'이라고 적어 두면 이름만으로 고르지 않아요."),
         ("4", "'검색식' 시트", "주제마다 네이버 검색식을 적어요. 비워 둔 주제는 건너뛰어요. "
-         "'앱에서 쓰는 곳'이 적힌 주제는 클리핑 분류에도 쓰여요."),
+         "회사 이름은 기사를 알아보는 데, 참고 검색어는 기사를 고르고 나누는 데 쓰여요."),
         ("5", "검색식 쓰는 법", 'A | B = A 또는 B · "A B" = 붙여 쓴 말 · +말 = 꼭 들어가야 함 · -말 = 들어가면 제외. '
          '예: 한빛정밀 | "HB 정밀" +부품 -게임'),
         ("6", "주제 더 쓰기", "같은 주제에 줄을 더 쓰려면 번호를 이어 가요(예: 1-04, 1-05). "

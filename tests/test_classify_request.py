@@ -45,12 +45,12 @@ def _install(monkeypatch, *replies):
     return stub
 
 
-_GOOD = {"items": [{"n": 2, "c": "cr_funds", "t": 2}, {"n": 1, "c": "exit", "t": 1},
+_GOOD = {"items": [{"n": 2, "c": "bank", "t": 2}, {"n": 1, "c": "exit", "t": 1},
                    {"n": 3, "c": "ind_etc", "t": 3}]}
-EXIT = "M&A와 자본시장 > 투자금 회수"
-FUNDS = "협업 운용사와 NPL 경쟁사 > 구조조정 펀드"
-IND_ETC = "피투자회사 동향 > 피투자회사 업종 동향 > 기타 업종"
-PARKED = "M&A와 자본시장 > 기타 자본시장 동향"
+EXIT = "투자회수"
+BANK = "은행"
+IND_ETC = "포트폴리오 산업별 동향 > 기타 업종"
+PARKED = "기타 IB 동향"
 
 
 def _where(result):
@@ -70,11 +70,11 @@ def _where(result):
 async def test_compact_reply_lands_in_the_right_sections(monkeypatch):
     _install(monkeypatch, _GOOD)
     result = await lc.classify_articles(_arts(3))
-    assert _where(result) == {"a1": EXIT, "a2": FUNDS, "a3": IND_ETC}
+    assert _where(result) == {"a1": EXIT, "a2": BANK, "a3": IND_ETC}
     assert not result.is_fallback and result.unclassified_count == 0
-    # Reading order follows the table of contents: 2 (피투자회사) → 5 (M&A) → 6 (운용사).
-    assert result.article_order == ["a3", "a1", "a2"]
-    # Every heading is there even when empty: six categories, fixed order.
+    # Reading order follows the table of contents: 2 (투자회수) → 6 (은행) → 7 (산업별).
+    assert result.article_order == ["a1", "a2", "a3"]
+    # Every heading is there even when empty: seven categories, fixed order.
     assert [c.name for c in result.categories] == [c.name for c in taxonomy.current().categories]
 
 
@@ -104,12 +104,12 @@ async def test_the_contents_follow_the_industry_setting(monkeypatch):
     assert "ind_bio" in enum and "ind_semi" not in enum
     assert "[ind_bio]" in kw["system"][0]["text"] and "[ind_semi]" not in kw["system"][0]["text"]
     where = _where(result)
-    assert where["a1"] == "피투자회사 동향 > 피투자회사 업종 동향 > 바이오·제약"
+    assert where["a1"] == "포트폴리오 산업별 동향 > 바이오·제약"
     assert where["a3"] == EXIT
     # A code outside today's contents is asked about again, then parked.
     assert where["a2"] == PARKED and result.unclassified_count == 1
-    industry = result.categories[1].subcategories[2]
-    assert [i.name for i in industry.sub_items] == ["바이오·제약", "기타 업종"]
+    industry = result.categories[-1]
+    assert [s.name for s in industry.subcategories] == ["바이오·제약", "기타 업종"]
 
 
 async def test_effort_follows_the_setting_and_rises_for_a_requested_redo(monkeypatch):
@@ -151,14 +151,14 @@ async def test_articles_the_model_skipped_are_counted(monkeypatch):
 
 async def test_skipped_articles_get_one_small_follow_up_call(monkeypatch):
     stub = _install(monkeypatch, {"items": [{"n": 1, "c": "exit", "t": 1}]},
-                    {"items": [{"n": 2, "c": "cr_funds", "t": 2},
+                    {"items": [{"n": 2, "c": "bank", "t": 2},
                                {"n": 3, "c": "ind_semi", "t": 3},
-                               {"n": 1, "c": "market_etc", "t": 4}]})     # n=1 was not asked for
+                               {"n": 1, "c": "ib_etc", "t": 4}]})         # n=1 was not asked for
     result = await lc.classify_articles(_arts(3))
     assert len(stub.calls) == 2 and result.unclassified_count == 0
     where = _where(result)
     assert where["a1"] == EXIT                             # first answer stands
-    assert where["a2"] == FUNDS
+    assert where["a2"] == BANK
     follow_up = stub.calls[1]["messages"][0]["content"]
     assert "[2] 제목" in follow_up and "[1] 제목" not in follow_up      # only the missing ones
     assert stub.calls[1]["system"] == stub.calls[0]["system"]           # cached rules reused
@@ -205,14 +205,14 @@ async def test_human_corrections_become_prompt_examples(monkeypatch):
     stub = _install(monkeypatch, _GOOD)
     await lc.classify_articles(_arts(3))                    # model: a1 → exit
     eval_store.save("index_final", {"taxonomy": taxonomy.VERSION, "placement": {
-        "a1": FUNDS,                                        # person moved it
-        "a2": FUNDS,                                        # unchanged
-        "a3": "피투자회사 동향 > 피투자회사 업종 동향"}})       # dropped on the heading itself
-    assert learned.classification_corrections() == [("제목 1", "exit", "cr_funds")]
+        "a1": "인수/투자유치",                               # person moved it
+        "a2": BANK,                                         # unchanged
+        "a3": "포트폴리오 산업별 동향"}})                     # dropped on the heading itself
+    assert learned.classification_corrections() == [("제목 1", "exit", "deal")]
 
     await lc.classify_articles(_arts(3))
     text = stub.calls[-1]["system"][0]["text"]
-    assert '"제목 1" → cr_funds' in text
+    assert '"제목 1" → deal' in text
 
 
 async def test_edits_made_under_an_earlier_table_of_contents_are_not_learned(monkeypatch):

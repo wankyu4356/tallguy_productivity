@@ -1,5 +1,5 @@
 """Word and PDF tables of contents follow the UAMCO headings: every category
-prints, empty subcategories and items don't, letters stay contiguous."""
+prints, empty subcategories don't, letters stay contiguous."""
 import io
 
 from docx import Document
@@ -22,27 +22,26 @@ def _filed(placements: dict[str, str]) -> tuple[ClassifiedOutput, list[ArticleWi
     return ClassifiedOutput(categories=tree, article_order=list(placements)), arts
 
 
-_PLACED = {"a1": "sale_market", "a2": "ind_semi", "a3": "ind_env", "a4": "exit"}
+_PLACED = {"a1": "deal", "a2": "bank", "a3": "ind_semi", "a4": "ind_env"}     # reading order
 
 _EXPECTED = [
-    "1. 유암코와 매각 추진 피투자회사",
-    "A. 원매자 동향과 매각 대상 업황",       # 유암코 and 매각 추진 are empty: B becomes A
+    "1. 인수/투자유치",
     "(1)  기사 a1",
-    "2. 피투자회사 동향",
-    "A. 피투자회사 업종 동향",
-    "- 반도체",
+    "2. 투자회수",
+    "해당 기사 없음",
+    "3. 기타 IB 동향",
+    "해당 기사 없음",
+    "4. 채권",
+    "해당 기사 없음",
+    "5. PF/건설부동산",
+    "해당 기사 없음",
+    "6. 은행",
     "(1)  기사 a2",
-    "- 환경·폐기물",
+    "7. 포트폴리오 산업별 동향",
+    "A. 반도체",
     "(1)  기사 a3",
-    "3. 부실기업과 구조조정",
-    "해당 기사 없음",
-    "4. 구조조정 법령과 판례",
-    "해당 기사 없음",
-    "5. M&A와 자본시장",
-    "A. 투자금 회수",
+    "B. 환경·폐기물",                  # 디스플레이 … 태양광 are empty: the letters close up
     "(1)  기사 a4",
-    "6. 협업 운용사와 NPL 경쟁사",
-    "해당 기사 없음",
 ]
 
 
@@ -65,15 +64,15 @@ def test_pdf_contents_match_the_word_layout():
         found = flat.find(heading.replace(" ", ""), pos + 1)
         assert found > pos, heading
         pos = found
-    assert flat.count("해당기사없음") == 3
-    # Empty headings are left out: no second letter, no 유암코 or Buy-out line.
-    assert "B." not in flat and "A.유암코\n" not in flat and "Buy-out" not in flat
+    assert flat.count("해당기사없음") == 4
+    # Empty subheadings are left out: no third letter, no 디스플레이 line.
+    assert "C." not in flat and "디스플레이" not in flat
     assert [entry["article_id"] for entry in links] == list(_PLACED)
 
 
 def test_an_article_left_out_of_the_pdf_does_not_keep_its_heading():
     result, arts = _filed(_PLACED)
-    in_pdf = [a for a in arts if a.info.id != "a3"]       # its page failed to print
-    pdf, _ = _build_index_pdf(in_pdf, {"a1": 2, "a2": 3, "a4": 4}, result)
+    in_pdf = [a for a in arts if a.info.id != "a4"]       # its page failed to print
+    pdf, _ = _build_index_pdf(in_pdf, {"a1": 2, "a2": 3, "a3": 4}, result)
     flat = "".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages).replace(" ", "")
-    assert "-반도체" in flat and "환경·폐기물" not in flat
+    assert "A.반도체" in flat and "환경·폐기물" not in flat

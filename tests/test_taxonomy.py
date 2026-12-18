@@ -11,8 +11,9 @@ from app.config import settings
 from app.services import learned, llm_classifier as lc, taxonomy
 from app.services.prompts import classification_taxonomy, classify_rules, recommend_system_prompt
 
-FIXED = ["유암코와 매각 추진 피투자회사", "피투자회사 동향", "부실기업과 구조조정",
-         "구조조정 법령과 판례", "M&A와 자본시장", "협업 운용사와 NPL 경쟁사"]
+FIXED = ["인수/투자유치", "투자회수", "기타 IB 동향", "채권", "PF/건설부동산", "은행"]
+FIXED_CODES = ["deal", "exit", "ib_etc", "bond", "pf_re", "bank"]
+HEADINGS = [*FIXED, "포트폴리오 산업별 동향"]
 
 
 def _industry_codes(toc):
@@ -23,9 +24,10 @@ def _enum(toc):
     return lc._classify_schema(toc)["properties"]["items"]["items"]["properties"]["c"]["enum"]
 
 
-def test_six_categories_with_unique_codes():
+def test_seven_headings_with_unique_codes():
     toc = taxonomy.current()
-    assert [c.name for c in toc.categories] == FIXED
+    assert [c.name for c in toc.categories] == HEADINGS
+    assert list(toc.codes[:6]) == FIXED_CODES
     assert len(toc.codes) == len(set(toc.codes))
     assert all(re.fullmatch(r"[a-z_]+", c) for c in toc.codes)
     assert taxonomy.FALLBACK_CODE in toc.codes
@@ -33,16 +35,27 @@ def test_six_categories_with_unique_codes():
 
 @pytest.mark.parametrize("industries", [
     taxonomy.DEFAULT_INDUSTRIES, (), taxonomy.INDUSTRIES], ids=["defaults", "none", "all"])
-def test_every_subcategory_either_takes_articles_or_is_split_into_items(industries):
+def test_every_heading_either_takes_articles_or_is_split(industries):
     toc = taxonomy.build(industries)
-    assert [c.name for c in toc.categories] == FIXED
+    assert [c.name for c in toc.categories] == HEADINGS
     assert len(toc.codes) == len(set(toc.codes))
     for cat in toc.categories:
+        assert (cat.code is None) == bool(cat.subs), cat.name
+        assert cat.desc or cat.subs, cat.name
         for sub in cat.subs:
-            assert (sub.code is None) == bool(sub.items), sub.name
-            assert sub.desc or sub.items, sub.name
-            for item in sub.items:
-                assert item.desc, item.name
+            assert sub.code and sub.desc, sub.name
+    last = toc.categories[-1]
+    if industries:      # the chosen industries, then 기타 업종
+        assert [s.code for s in last.subs] == [i.code for i in industries] + ["ind_etc"]
+    else:               # nothing chosen: the heading takes the articles itself
+        assert last.code == "ind_etc" and not last.subs
+
+
+def test_every_industry_gets_a_letter():
+    lines = [ln for ln in taxonomy.build(taxonomy.INDUSTRIES).headings().splitlines()
+             if ln.startswith("   ")]
+    assert len(lines) == len(taxonomy.INDUSTRIES) + 1
+    assert lines[0] == "   A. 반도체" and lines[-1] == "   W. 기타 업종"
 
 
 def test_industry_catalog_is_well_formed():
@@ -66,7 +79,8 @@ def test_defaults_until_the_settings_page_says_otherwise():
     toc = taxonomy.current()
     assert toc.industries == taxonomy.DEFAULT_INDUSTRIES
     assert _industry_codes(toc)[-1] == "ind_etc"        # the catch-all comes last
-    assert taxonomy.path_of("ind_semi") == "피투자회사 동향 > 피투자회사 업종 동향 > 반도체"
+    assert taxonomy.path_of("ind_semi") == "포트폴리오 산업별 동향 > 반도체"
+    assert taxonomy.path_of("deal") == "인수/투자유치"
 
 
 def test_selection_round_trips_through_the_setting(monkeypatch):
@@ -83,9 +97,9 @@ def test_selection_round_trips_through_the_setting(monkeypatch):
     monkeypatch.setattr(settings, "TOC_INDUSTRIES", "none")
     toc = taxonomy.current()
     assert _industry_codes(toc) == ["ind_etc"]
-    sub = toc.categories[1].subs[2]                      # takes articles itself now
-    assert sub.code == "ind_etc" and not sub.items
-    assert toc.placement_to_code()["피투자회사 동향 > 피투자회사 업종 동향"] == "ind_etc"
+    cat = toc.categories[-1]                             # takes articles itself now
+    assert cat.code == "ind_etc" and not cat.subs
+    assert toc.placement_to_code()["포트폴리오 산업별 동향"] == "ind_etc"
 
     # Codes from another version are ignored; nothing left means the defaults.
     monkeypatch.setattr(settings, "TOC_INDUSTRIES", "ind_retired_code")
@@ -96,7 +110,7 @@ def test_the_model_can_only_answer_with_known_codes(monkeypatch):
     assert _enum(taxonomy.current()) == list(taxonomy.codes())
     monkeypatch.setattr(settings, "TOC_INDUSTRIES", "ind_bio")
     enum = _enum(taxonomy.current())
-    assert "ind_bio" in enum and "ind_semi" not in enum and enum[-1] == "cr_funds"
+    assert enum == [*FIXED_CODES, "ind_bio", "ind_etc"]
 
 
 def test_the_prompt_lists_every_code_and_people_see_no_codes():
@@ -105,20 +119,28 @@ def test_the_prompt_lists_every_code_and_people_see_no_codes():
     for code in taxonomy.codes():
         assert f"[{code}]" in rules
         assert code not in people
-    assert "1. 유암코와 매각 추진 피투자회사" in people
+    assert people.splitlines()[:8] == [
+        "1. 인수/투자유치", "2. 투자회수", "3. 기타 IB 동향", "4. 채권", "5. PF/건설부동산", "6. 은행",
+        "7. 포트폴리오 산업별 동향", "   A. 반도체"]
+    # Each fixed heading has a rule that leads to it.
+    order = rules.split("## 판단 순서")[1].split("## 자주 틀리는 경우")[0]
+    for code in FIXED_CODES:
+        assert f"→ {code}" in order, code
 
 
 def test_prompts_follow_the_industry_selection(monkeypatch):
     base_notes = classify_rules().split("## 자주 틀리는 경우")[1]
-    assert "industry_cr" not in base_notes
+    assert "ind_construction" in base_notes            # builders vs building materials
 
     monkeypatch.setattr(settings, "TOC_INDUSTRIES", "ind_food,ind_steel")
     rules = classify_rules()
     assert "[ind_food]" in rules and "[ind_steel]" in rules and "[ind_semi]" not in rules
-    assert "industry_cr" in rules.split("## 자주 틀리는 경우")[1]   # steel vs restructuring
+    assert "ind_construction" not in rules
     assert "업황을 챙기는 업종(철강·비철금속, 식품)" in recommend_system_prompt()
 
     monkeypatch.setattr(settings, "TOC_INDUSTRIES", "none")
+    rules = classify_rules()
+    assert "ind_로 시작하는 코드" not in rules and "그 회사들 업종의 업황·가격·수요 → ind_etc" in rules
     assert "업황을 챙기는 업종" not in recommend_system_prompt()
     assert "그 회사들의 업종 업황" in recommend_system_prompt()
 
@@ -129,9 +151,9 @@ def test_slots_cover_the_empty_tree_exactly():
     assert list(slot) == list(taxonomy.codes())
     # Each slot is the tree's own list: filling it fills the tree.
     slot["ind_semi"].append("a1")
-    slot["uamco"].append("a2")
-    assert tree[1].subcategories[2].sub_items[0].articles == ["a1"]
-    assert tree[0].subcategories[0].articles == ["a2"]
+    slot["deal"].append("a2")
+    assert tree[6].subcategories[0].articles == ["a1"]
+    assert tree[0].articles == ["a2"] and not tree[0].subcategories
     assert taxonomy.current().order(slot) == ["a2", "a1"]
 
 
@@ -139,27 +161,27 @@ def test_slots_of_a_tree_made_under_another_selection():
     old = taxonomy.build((taxonomy.INDUSTRIES[0],)).empty_tree()      # 반도체 only
     slot = taxonomy.build(taxonomy.DEFAULT_INDUSTRIES[1:3]).slots(old)
     assert "ind_semi" not in slot and "ind_display" not in slot      # not shared
-    assert "ind_etc" in slot and "market_etc" in slot                # shared headings map
-    slot["market_etc"].append("x")
-    assert old[4].subcategories[5].articles == ["x"]
+    assert "ind_etc" in slot and "ib_etc" in slot                    # shared headings map
+    slot["ib_etc"].append("x")
+    assert old[2].articles == ["x"]
 
 
 def test_review_page_paths_map_back_to_codes(monkeypatch):
     paths = taxonomy.placement_to_code()
     for code in taxonomy.codes():
         assert paths[taxonomy.path_of(code)] == code
-    # An article dropped on a split subcategory itself counts as its 기타 item.
-    assert paths["피투자회사 동향 > 피투자회사 업종 동향"] == "ind_etc"
+    assert paths["인수/투자유치"] == "deal"
+    # An article dropped on the industry heading itself counts as 기타 업종.
+    assert paths["포트폴리오 산업별 동향"] == "ind_etc"
     assert learned.placement_to_code() == paths
     # A heading switched off maps to nothing, so edits made under it are skipped.
     monkeypatch.setattr(settings, "TOC_INDUSTRIES", "ind_food")
-    assert "피투자회사 동향 > 피투자회사 업종 동향 > 반도체" not in learned.placement_to_code()
+    assert "포트폴리오 산업별 동향 > 반도체" not in learned.placement_to_code()
 
 
 def test_reading_order_follows_the_contents():
-    assert taxonomy.rank("uamco") == 0
-    assert (taxonomy.rank("buyout") < taxonomy.rank("ind_semi") < taxonomy.rank("ind_etc")
-            < taxonomy.rank("distress") < taxonomy.rank("partners"))
+    assert [taxonomy.rank(c) for c in FIXED_CODES] == list(range(6))
+    assert taxonomy.rank("bank") < taxonomy.rank("ind_semi") < taxonomy.rank("ind_etc")
     assert taxonomy.rank("unknown") == len(taxonomy.codes())
 
 

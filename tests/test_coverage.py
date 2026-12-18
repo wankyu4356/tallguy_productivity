@@ -178,4 +178,4 @@ def test_watchlist_hints_follow_the_contents(monkeypatch):
     monkeypatch.setattr(settings, "TOC_INDUSTRIES", "ind_bio")
     block = watchlist.prompt_block()
     assert "ind_semi" not in block and "ind_cosmetics" not in block
-    assert "- cr_funds: 구조혁신펀드" in block
+    assert "- 구조조정 펀드: 구조혁신펀드" in block

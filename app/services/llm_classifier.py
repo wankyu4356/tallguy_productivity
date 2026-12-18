@@ -41,10 +41,11 @@ SECOND_LOOK_CORE = (
     "회생", "법정관리", "워크아웃", "파산", "부도", "부실", "구조조정", "NPL", "부실채권",
     "연체율", "기촉법", "채무자회생", "도산", "출자전환", "채권단", "자율협약", "경영정상화",
     "PF", "브릿지론", "책임준공", "캠코", "자산관리공사", "구조혁신펀드", "기업구조혁신",
+    "등급 하향", "유동성 위기", "고정이하여신",
 )
 SECOND_LOOK_DEAL = (
     "경영권 매각", "매각 주관", "우선협상", "예비입찰", "본입찰", "원매자", "인수 후보",
-    "인수전", "매물", "매각 추진", "투자금 회수", "엑시트",
+    "인수전", "매물", "매각 추진", "투자금 회수", "엑시트", "블록딜", "구주매출",
 )
 SECOND_LOOK_MAX = 40
 
@@ -199,9 +200,9 @@ def _second_look_terms() -> tuple[tuple[str, ...], tuple[str, ...]]:
     try:
         from app.services import watchlist
         data = watchlist.load() or {}
-        for code, groups in (data.get("hints") or {}).items():
+        for kind, groups in (data.get("hints") or {}).items():
             for h in groups:
-                (deal if code == "sale_market" else core).extend(t for t in h.get("terms", []) if len(t) >= 2)
+                (deal if kind == "sale_market" else core).extend(t for t in h.get("terms", []) if len(t) >= 2)
     except Exception as e:      # advisory only
         logger.debug(f"검색어 불러오기 실패: {e}")
     return tuple(dict.fromkeys(core)), tuple(dict.fromkeys(deal))

@@ -202,8 +202,13 @@ function buildRail() {
             makeRailDropTarget(row, list);
             rail.appendChild(row);
         };
-        // A category without subcategories has one list of its own.
-        card.querySelectorAll(':scope > .ri-article-list').forEach(list => addRow(list, 'is-sub', list.dataset.dest, list));
+        // A category without subcategories has one list of its own: the
+        // category's row takes the drop, so the heading is not listed twice.
+        const ownList = card.querySelector(':scope > .ri-article-list');
+        if (ownList) {
+            catBtn.classList.add('takes-drop');
+            makeRailDropTarget(catBtn, ownList);
+        }
         // A subcategory reads top-down as in the document: its own row (with the
         // total, including sub-items) first, then the sub-items. Dropping on its
         // row files the article directly under it.
@@ -267,7 +272,7 @@ function createSortableList(articles, label) {
         forceAutoScrollFallback: true,
         onStart: function() {
             document.querySelectorAll('.ri-article-list').forEach(l => l.classList.add('ri-drop-active'));
-            document.querySelectorAll('.rail-item.is-sub, .rail-item.is-item')
+            document.querySelectorAll('.rail-item.is-sub, .rail-item.is-item, .rail-item.takes-drop')
                 .forEach(r => r.classList.add('is-drop-target'));
         },
         onEnd: function(evt) {

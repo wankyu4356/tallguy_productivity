@@ -10,7 +10,8 @@ Workbook shape this reads (header names, not cell positions, so columns can move
   "피투자회사" sheet — 회사 | 구분 | 사업 내용 | 사업 키워드 | ... | Comment
       구분: B = Buy-out, B- = Buy-out needing co-GP consent, TFT = sale in progress
   "검색식" sheet     — No | 세부 주제 | 네이버 검색식 | ...
-      No like "2-13"; the first digit is the clipping category (1~6).
+      No like "2-13"; the first digit is the team's topic category (1~6),
+      read as described at _TOPIC_KINDS.
 """
 from __future__ import annotations
 
@@ -30,33 +31,29 @@ FORMAT = 1
 MAX_BYTES = 5 * 1024 * 1024
 MAX_ROWS = 3000
 
-# Search-sheet topic number → taxonomy code (app/services/taxonomy.py). Topics
-# of category 2 are read from their title instead (company groups vs "업종 ..."),
-# and an unknown number falls back to its category's default.
-_TOPIC_CODES = {
-    "1-01": "uamco", "1-02": "sale_portfolio",
+# What a search-sheet topic holds, by its number. The workbook predates the
+# report's current headings (its categories 1~6 are the team's old ones), so
+# topics are read for what their search words are, not where they would be
+# filed: names (UAMCO itself, portfolio companies, partners, NPL investors) go
+# into the lists the model and must_picks() read, and a few kinds of search
+# words are kept as hints. Category 2 is read from each topic's title (company
+# groups vs "업종 ..."), an unknown number in 1 or 6 falls back to its
+# category's default, and topics of categories 3~5 (restructuring, law, M&A
+# search words) are not kept: the prompt already covers those subjects.
+_TOPIC_KINDS = {
+    "1-01": "self", "1-02": "sale",
     "1-03": "sale_market", "1-04": "sale_market", "1-05": "sale_market",
-    "3-01": "distress", "3-02": "distress", "3-03": "insolvency", "3-04": "cr_deal",
-    "3-05": "cr_deal", "3-06": "cr_deal", "3-07": "insolvency", "3-08": "pf", "3-09": "pf",
-    "3-10": "industry_cr", "3-11": "npl", "3-12": "npl",
-    "4-01": "law_cr", "4-02": "law_cr", "4-03": "law_cr", "4-04": "law_market",
-    "4-05": "law_market", "4-06": "law_market", "4-07": "law_cr",
-    "5-01": "pe_deal", "5-02": "sale_process", "5-03": "sale_process", "5-04": "closing",
-    "5-05": "mezz", "5-06": "exit", "5-07": "sale_process", "5-08": "closing",
     "6-01": "partners", "6-02": "partners", "6-03": "partners",
     "6-04": "npl_peers", "6-05": "cr_funds",
 }
-_CATEGORY_DEFAULT = {"1": "sale_market", "2": "portfolio_other", "3": "distress",
-                     "4": "law_cr", "5": "market_etc", "6": "partners"}
-# Topics whose search terms are company names (they go into the company lists).
-_NAME_CODES = {"uamco", "sale_portfolio", "buyout", "portfolio_other", "partners", "npl_peers"}
-# Topics whose search terms are shown to the model as hints for that heading.
-_HINT_CODES = {"sale_market", "cr_funds"}
+_CATEGORY_DEFAULT = {"1": "sale_market", "6": "partners"}
+# Kinds whose search words are kept as hints (plus every "ind_..." industry).
+# The keys are stored in state/watchlist.json, so they stay as they are.
+HINT_LABELS = {"sale_market": "매각 추진 회사의 원매자 후보·업황", "cr_funds": "구조조정 펀드"}
 
 GROUP_LABELS = {"sale": "매각 추진", "buyout": "Buy-out", "other": "기타"}
 # Rows starting with this are samples in the downloadable template, never data.
 EXAMPLE = "(예시)"
-_GROUP_CODES = {"sale": "sale_portfolio", "buyout": "buyout", "other": "portfolio_other"}
 
 
 # --- reading the workbook ------------------------------------------------------
@@ -182,22 +179,23 @@ def _query_terms(query: str) -> tuple[list[str], list[str], list[str]]:
     return terms, must, exclude
 
 
-def _topic_code(no: str, title: str) -> str:
+def _topic_kind(no: str, title: str) -> str | None:
+    """What a topic's search words are (see _TOPIC_KINDS), or None to skip it."""
     cat = no.split("-")[0]
     t = title.replace(" ", "")
     if cat == "2":
         if t.startswith("업종"):
             from app.services import taxonomy
             return taxonomy.industry_for_topic(t[2:])
-        return "buyout" if "buy-out" in t.lower() or "바이아웃" in t else "portfolio_other"
-    if no in _TOPIC_CODES:
-        return _TOPIC_CODES[no]
+        return "buyout" if "buy-out" in t.lower() or "바이아웃" in t else "other"
+    if no in _TOPIC_KINDS:
+        return _TOPIC_KINDS[no]
     if cat == "6":
         if "npl" in t.lower():
             return "npl_peers"
         if "펀드" in t and "파트너" not in t:
             return "cr_funds"
-    return _CATEGORY_DEFAULT.get(cat, "market_etc")
+    return _CATEGORY_DEFAULT.get(cat)
 
 
 def _similar(a: str, b: str) -> bool:
@@ -312,19 +310,17 @@ def _read_topics(rows, hdr, out: dict) -> None:
         terms, must, exclude = _query_terms(query)
         if not terms:
             continue
-        code = _topic_code(no, title)
-        if code == "uamco":
+        kind = _topic_kind(no, title)
+        if kind == "self":
             out["self"] = terms
-        elif code in ("sale_portfolio", "buyout", "portfolio_other"):
-            group = {"sale_portfolio": "sale", "buyout": "buyout"}.get(code, "other")
+        elif kind in GROUP_LABELS:
             for term in terms:
-                _attach(companies, term, must, group)
-        elif code in ("partners", "npl_peers"):
-            _merge_names(out[code], terms, must)
-        else:
-            if code in _HINT_CODES or code.startswith("ind_"):
-                out["hints"].setdefault(code, []).append(
-                    {"terms": terms, "must": must, "exclude": exclude})
+                _attach(companies, term, must, kind)
+        elif kind in ("partners", "npl_peers"):
+            _merge_names(out[kind], terms, must)
+        elif kind in HINT_LABELS or (kind or "").startswith("ind_"):
+            out["hints"].setdefault(kind, []).append(
+                {"terms": terms, "must": must, "exclude": exclude})
 
 
 def _attach(companies: list[dict], term: str, must: list[str], group: str) -> None:
@@ -463,8 +459,7 @@ _EMPTY_BLOCK = """
 
 ## 유암코 관심 목록
 아직 등록되지 않았습니다 (설정 화면에서 팀 검색식 엑셀을 올리면 채워집니다).
-그래서 sale_portfolio, buyout, portfolio_other, partners는 기사 본문에 유암코의 투자처나
-공동 운용 파트너라고 적혀 있을 때만 쓰세요."""
+그래서 기사 본문에 유암코의 투자처나 공동 운용 파트너라고 적혀 있을 때만 관심 목록 회사로 봅니다."""
 
 
 def _company_line(c: dict) -> str:
@@ -490,9 +485,9 @@ def _company_line(c: dict) -> str:
 def prompt_block(toc=None) -> str:
     """The watchlist as a prompt section ("" never: an empty list says so).
 
-    Search-word hints are shown only for headings the table of contents `toc`
-    (default: the current one) has; an industry switched off on the settings
-    page loses its hints with its heading.
+    Industry search words are shown only for industries the table of contents
+    `toc` (default: the current one) has; an industry switched off on the
+    settings page loses its hints with its heading.
     """
     data = load()
     if not data:
@@ -503,12 +498,13 @@ def prompt_block(toc=None) -> str:
     dates = ", ".join(f"{k} {v}" for k, v in data.get("changed_on", {}).items() if v)
     lines = ["", "", f"## 유암코 관심 목록 (팀 검색식 엑셀{' · ' + dates if dates else ''})",
              "회사가 기사에 나와도 주인공이 아니면 본래 주제로 분류합니다. [주의]가 붙은 회사는 그 조건이 맞을 때만 관심 목록 회사로 봅니다.",
-             f"자사 [uamco]: {', '.join(data.get('self') or ['유암코'])}"]
+             "피투자회사 이름 뒤의 말은 그 회사의 사업이라, 실적·경영 기사를 어느 업종에 둘지 판단할 때 씁니다.",
+             f"자사: {', '.join(data.get('self') or ['유암코'])}"]
     for group, label in (("sale", "매각 추진 피투자회사"), ("buyout", "Buy-out 피투자회사"),
                          ("other", "그 밖의 피투자회사")):
         rows = [c for c in data["companies"] if c["group"] == group]
         if rows:
-            lines.append(f"{label} [{_GROUP_CODES[group]}]:")
+            lines.append(f"{label}:")
             lines.extend(_company_line(c) for c in rows)
     for key, label in (("partners", "Co-GP 파트너 운용사"), ("npl_peers", "NPL 투자사")):
         names = data.get(key) or []
@@ -519,22 +515,24 @@ def prompt_block(toc=None) -> str:
                 if p.get("must"):
                     s += f"['{', '.join(p['must'])}' 맥락일 때만]"
                 shown.append(s)
-            lines.append(f"{label} [{key}]: {', '.join(shown)}")
+            lines.append(f"{label}: {', '.join(shown)}")
+
     hints: dict[str, list] = {}
-    for code, groups in (data.get("hints") or {}).items():
-        code = taxonomy.LEGACY_CODES.get(code, code)
-        if code in toc.codes:
-            hints.setdefault(code, []).extend(groups)
+    for kind, groups in (data.get("hints") or {}).items():
+        kind = taxonomy.LEGACY_CODES.get(kind, kind)
+        if kind in HINT_LABELS or kind in toc.codes:
+            hints.setdefault(kind, []).extend(groups)
     if hints:
-        lines.append("팀 검색식의 분류별 검색어 (+는 함께 나와야 하는 말):")
-        for code in sorted(hints, key=toc.rank):
+        lines.append("팀 검색식의 검색어 (+는 함께 나와야 하는 말, ind_로 시작하는 줄은 그 업종 코드의 말):")
+        order = {kind: i for i, kind in enumerate(HINT_LABELS)}
+        for kind in sorted(hints, key=lambda k: (k not in order, order.get(k, toc.rank(k)))):
             groups = []
-            for h in hints[code]:
+            for h in hints[kind]:
                 s = "·".join(h["terms"])
                 if h["must"]:
                     s += " +" + " +".join(h["must"])
                 groups.append(s)
-            lines.append(f"- {code}: {' / '.join(groups)}")
+            lines.append(f"- {HINT_LABELS.get(kind, kind)}: {' / '.join(groups)}")
     return "\n".join(lines)
 
 
