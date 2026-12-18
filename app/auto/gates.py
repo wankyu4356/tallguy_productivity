@@ -71,11 +71,14 @@ def fetch_gates(selected: list, fetched: list, report: dict) -> list[Gate]:
 def classify_gates(classification) -> list[Gate]:
     if classification is None:
         return [Gate("AI 분류", False, "분류 결과 없음")]
+    from app.services import taxonomy
+
     un = classification.unclassified_count
+    bucket = taxonomy.path_of(taxonomy.FALLBACK_CODE)
     return [
         Gate("AI 분류", not classification.is_fallback,
              "정상" if not classification.is_fallback
-             else f"분류 실패 — 전부 'Deal > 기타'로 들어감 ({classification.fallback_reason[:80]})"),
+             else f"분류 실패 — 전부 '{bucket}'로 들어감 ({classification.fallback_reason[:80]})"),
         Gate("미분류 기사", un <= settings.GATE_MAX_UNCLASSIFIED,
              f"{un}건 (기준 {settings.GATE_MAX_UNCLASSIFIED}건 이하)"),
     ]

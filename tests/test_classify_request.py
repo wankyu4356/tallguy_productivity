@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.models.schemas import ArticleInfo, ArticleWithContent
-from app.services import eval_store, learned, llm_classifier as lc, llm_usage
+from app.services import eval_store, learned, llm_classifier as lc, llm_usage, taxonomy
 
 
 def _arts(n):
@@ -45,8 +45,12 @@ def _install(monkeypatch, *replies):
     return stub
 
 
-_GOOD = {"items": [{"n": 2, "c": "fundraising", "t": 2}, {"n": 1, "c": "exit", "t": 1},
-                   {"n": 3, "c": "industry_etc", "t": 3}]}
+_GOOD = {"items": [{"n": 2, "c": "cr_funds", "t": 2}, {"n": 1, "c": "exit", "t": 1},
+                   {"n": 3, "c": "ind_etc", "t": 3}]}
+EXIT = "M&A와 자본시장 > 투자금 회수"
+FUNDS = "협업 운용사와 NPL 경쟁사 > 구조조정 펀드"
+IND_ETC = "피투자회사 동향 > 피투자회사 업종 동향 > 기타 업종"
+PARKED = "M&A와 자본시장 > 기타 자본시장 동향"
 
 
 def _where(result):
@@ -66,10 +70,12 @@ def _where(result):
 async def test_compact_reply_lands_in_the_right_sections(monkeypatch):
     _install(monkeypatch, _GOOD)
     result = await lc.classify_articles(_arts(3))
-    assert _where(result) == {"a1": "Deal > 투자회수",
-                              "a2": "Fundraising, LP 이슈 및 GP 선정",
-                              "a3": "Industry > 기타 주요 산업 관련 업계 동향"}
+    assert _where(result) == {"a1": EXIT, "a2": FUNDS, "a3": IND_ETC}
     assert not result.is_fallback and result.unclassified_count == 0
+    # Reading order follows the table of contents: 2 (피투자회사) → 5 (M&A) → 6 (운용사).
+    assert result.article_order == ["a3", "a1", "a2"]
+    # Every heading is there even when empty: six categories, fixed order.
+    assert [c.name for c in result.categories] == [c.name for c in taxonomy.TAXONOMY]
 
 
 async def test_stable_prefix_is_cached_and_the_rules_are_not_resent_per_article(monkeypatch):
@@ -117,19 +123,20 @@ async def test_articles_the_model_skipped_are_counted(monkeypatch):
     _install(monkeypatch, {"items": [{"n": 1, "c": "exit", "t": 1}]})
     result = await lc.classify_articles(_arts(3))
     assert result.unclassified_count == 2
-    assert _where(result)["a2"] == "Deal > 기타"          # parked, and reported
+    assert _where(result)["a2"] == PARKED                  # parked, and reported
+    assert taxonomy.path_of(taxonomy.FALLBACK_CODE) == PARKED
 
 
 async def test_skipped_articles_get_one_small_follow_up_call(monkeypatch):
     stub = _install(monkeypatch, {"items": [{"n": 1, "c": "exit", "t": 1}]},
-                    {"items": [{"n": 2, "c": "fundraising", "t": 2},
-                               {"n": 3, "c": "bio_healthcare", "t": 3},
-                               {"n": 1, "c": "deal_etc", "t": 4}]})     # n=1 was not asked for
+                    {"items": [{"n": 2, "c": "cr_funds", "t": 2},
+                               {"n": 3, "c": "ind_semi", "t": 3},
+                               {"n": 1, "c": "market_etc", "t": 4}]})     # n=1 was not asked for
     result = await lc.classify_articles(_arts(3))
     assert len(stub.calls) == 2 and result.unclassified_count == 0
     where = _where(result)
-    assert where["a1"] == "Deal > 투자회수"                 # first answer stands
-    assert where["a2"] == "Fundraising, LP 이슈 및 GP 선정"
+    assert where["a1"] == EXIT                             # first answer stands
+    assert where["a2"] == FUNDS
     follow_up = stub.calls[1]["messages"][0]["content"]
     assert "[2] 제목" in follow_up and "[1] 제목" not in follow_up      # only the missing ones
     assert stub.calls[1]["system"] == stub.calls[0]["system"]           # cached rules reused
@@ -175,22 +182,35 @@ def test_cost_estimate_counts_cache_and_batch_discounts():
 async def test_human_corrections_become_prompt_examples(monkeypatch):
     stub = _install(monkeypatch, _GOOD)
     await lc.classify_articles(_arts(3))                    # model: a1 → exit
-    eval_store.save("index_final", {"placement": {
-        "a1": "Fundraising, LP 이슈 및 GP 선정",            # person moved it
-        "a2": "Fundraising, LP 이슈 및 GP 선정",            # unchanged
-        "a3": "Industry > 기타 주요 산업 관련 업계 동향"}})
-    assert learned.classification_corrections() == [("제목 1", "exit", "fundraising")]
+    eval_store.save("index_final", {"taxonomy": taxonomy.VERSION, "placement": {
+        "a1": FUNDS,                                        # person moved it
+        "a2": FUNDS,                                        # unchanged
+        "a3": "피투자회사 동향 > 피투자회사 업종 동향"}})       # dropped on the heading itself
+    assert learned.classification_corrections() == [("제목 1", "exit", "cr_funds")]
 
     await lc.classify_articles(_arts(3))
     text = stub.calls[-1]["system"][0]["text"]
-    assert '"제목 1" → fundraising' in text
+    assert '"제목 1" → cr_funds' in text
+
+
+async def test_edits_made_under_an_earlier_table_of_contents_are_not_learned(monkeypatch):
+    _install(monkeypatch, _GOOD)
+    eval_store.save("classify", {"articles": [{"id": "a1", "title": "옛 기사"}],
+                                 "placement": {"a1": "exit"}})            # no taxonomy tag
+    eval_store.save("index_final", {"placement": {"a1": "Fundraising, LP 이슈 및 GP 선정"}})
+    eval_store.save("recommend", {"articles": [{"id": "a1", "title": "옛 기사"}],
+                                  "picked": [], "failed": []})
+    eval_store.save("select_final", {"selected": ["a1"]})
+    assert learned.classification_corrections() == []
+    assert learned.selection_corrections() == ([], [])
 
 
 def test_selection_edits_are_split_into_added_and_removed():
     eval_store.save("recommend", {
+        "taxonomy": taxonomy.VERSION,
         "articles": [{"id": f"a{i}", "title": f"제목 {i}"} for i in range(1, 6)],
         "picked": ["a1", "a2"], "failed": []})
-    eval_store.save("select_final", {"selected": ["a1", "a3"], "all": []})
+    eval_store.save("select_final", {"taxonomy": taxonomy.VERSION, "selected": ["a1", "a3"], "all": []})
     assert learned.selection_corrections() == (["제목 3"], ["제목 2"])
     block = learned.recommend_examples_block()
     assert "제목 3" in block and "제목 2" in block

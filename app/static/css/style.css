@@ -71,6 +71,8 @@
 
 /* ---- base -------------------------------------------------------------- */
 *, *::before, *::after { box-sizing: border-box; }
+/* `hidden` must win over component display rules (.btn is inline-flex). */
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; scroll-padding-top: 84px; }
 body {
     margin: 0;
@@ -800,6 +802,7 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .pending-review__body { flex: 1; display: flex; flex-direction: column; font: 12px/18px var(--font-ui); color: var(--ink-2); }
 .pending-review__body strong { color: var(--ink); }
 .pending-review__go { font: 700 12px/18px var(--font-ui); color: var(--clay-d); }
+.pending-review.is-hint .pending-review__tag { background: var(--sky-soft); animation: none; }
 
 /* ---- process steps (home) ---------------------------------------------- */
 .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 33px; margin-top: 12px; }
@@ -831,6 +834,7 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .classification-tree .cat-2 { font: 700 12px/18px var(--font-ui); color: var(--ink-2); }
 .classification-tree .cat-3 { position: relative; padding-left: 15px; font: 15px/24px var(--font-body); color: var(--ink); }
 .classification-tree .cat-3::before { content: ''; position: absolute; left: 0; top: 9px; width: 6px; height: 6px; background: var(--clay); }
+.classification-tree .cat-empty { margin: 6px 0 0 21px; font: 400 12px/18px var(--font-ui); color: var(--ink-3); }
 
 /* ---- review index (목차 검수) ------------------------------------------ */
 .ri-toolbar {
@@ -888,6 +892,9 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
     outline: 3px dashed var(--line); outline-offset: -3px;
 }
 .ri-article-list.ri-drop-active { background: repeating-linear-gradient(45deg, transparent 0 6px, rgba(217, 119, 87, .08) 6px 12px); outline: 3px dashed var(--clay-l); outline-offset: -3px; }
+/* A subcategory split into items keeps a list of its own (the rail and the move
+   menu can still file straight under it), shown once it holds an article. */
+.ri-article-list.ri-tail:empty { display: none; }
 .ri-article-item {
     display: flex; align-items: stretch;
     margin: 3px;
@@ -1020,6 +1027,15 @@ body.is-compact .ri-article-title { font: 12px/21px var(--font-ui); }
 .key-main { flex: 1; min-width: 200px; display: flex; flex-direction: column; }
 .key-main strong { font: 700 12px/18px var(--font-ui); }
 .key-mask { font: 12px/18px var(--font-ui); color: var(--ink-2); letter-spacing: 1px; word-break: break-all; }
+.wl-preview { margin: 15px 3px 0; padding: 12px 15px; background: #fff; box-shadow: var(--frame); font: 12px/18px var(--font-ui); }
+.wl-preview summary { cursor: pointer; font-weight: 700; color: var(--clay-d); list-style: none; }
+.wl-preview summary::-webkit-details-marker { display: none; }
+.wl-preview summary::before { content: '▶ '; display: inline-block; transition: transform 120ms steps(2); }
+.wl-preview[open] summary::before { transform: rotate(90deg); }
+.wl-preview summary:focus-visible { outline: 3px solid var(--sky); outline-offset: 3px; }
+.wl-groups { margin-top: 9px; max-height: 240px; overflow: auto; }
+.wl-groups p { margin: 0 0 9px; color: var(--ink-2); word-break: keep-all; }
+.wl-groups strong { color: var(--ink); }
 .agent-line { display: flex; align-items: center; gap: 9px; margin-top: 15px; font: 12px/18px var(--font-ui); color: var(--ink-2); }
 .agent-line .dot { width: 9px; height: 9px; background: var(--ink-3); flex: none; }
 .agent-line .dot.is-ok { background: var(--leaf); }

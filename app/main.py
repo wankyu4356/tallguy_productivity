@@ -115,6 +115,7 @@ async def index(request: Request):
         return RedirectResponse("/setup", status_code=307)
 
     from app.services.business_day import get_clipping_window
+    from app.services.sections import SECTION_CODES
     date_from, date_to = get_clipping_window()
     return templates.TemplateResponse(request, "index.html", {
         "date_from": date_from,
@@ -123,4 +124,16 @@ async def index(request: Request):
         "date_to_str": date_to.strftime("%Y-%m-%dT%H:%M"),
         "sessions": sessions,
         "pending_review": load_pending_review(),
+        "watchlist": _watchlist_summary(),
+        "industry_sections": sum(1 for label, _ in SECTION_CODES if label.startswith("Industry")),
     })
+
+
+def _watchlist_summary() -> dict:
+    """Whether the team's watchlist is loaded (the home page nudges if not)."""
+    try:
+        from app.services import watchlist
+        return watchlist.summary()
+    except Exception as e:      # the home page must open regardless
+        logger.debug(f"관심 목록 상태 확인 실패: {e}")
+        return {"loaded": True}

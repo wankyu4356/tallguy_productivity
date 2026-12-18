@@ -19,3 +19,7 @@ state/
 # PyInstaller writes this when run without our spec
 /TheBellNewsClipper.spec
 pyarmor.bug.log
+
+# Team workbooks (e.g. the clipping search-query sheet) are internal — never commit them.
+*.xlsx
+*.xls

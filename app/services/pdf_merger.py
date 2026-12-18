@@ -15,7 +15,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Flowable, HRFlowable,
 )
-from reportlab.lib.colors import black
+from reportlab.lib.colors import HexColor, black
 
 import re as _re
 
@@ -204,11 +204,15 @@ def _build_index_pdf(
     Format:
         콘텐츠
         ─────────────────────────────
-        1. Deal
-          A. 경영권 인수 및 매각, 투자 유치
+        1. 유암코와 매각 추진 피투자회사
+          A. 유암코
         기사 제목 ··················· 페이지
-          B. 투자회수
+        2. 피투자회사 동향
+          A. 피투자회사 업종 동향
+            - 반도체
         기사 제목 ··················· 페이지
+        3. 부실기업과 구조조정
+          해당 기사 없음
         ...
 
     Returns (pdf_bytes, toc_link_info).
@@ -263,6 +267,16 @@ def _build_index_pdf(
         textColor=black,
     )
 
+    empty_style = ParagraphStyle(
+        "TOC_Empty",
+        fontName=font_name,
+        fontSize=9.5,
+        leading=12,
+        leftIndent=4 * mm,
+        spaceAfter=1 * mm,
+        textColor=HexColor("#8a8a8a"),
+    )
+
     articles_map = {a.info.id: a for a in ordered_articles}
     article_font_size = 11
 
@@ -295,44 +309,33 @@ def _build_index_pdf(
             elements.append(entry)
             elements.append(Spacer(1, 1.5 * mm))
 
-    # Build with classification structure if available
+    # Build with classification structure if available. Every category prints
+    # (its number means the same thing each day); subcategories and items
+    # print only when they hold an article that made it into the PDF.
     if classification and classification.categories:
-        emitted_ids: set[str] = set()
+        def has(ids: list[str]) -> bool:
+            return any(aid in articles_map for aid in ids)
 
         for cat_idx, cat in enumerate(classification.categories, 1):
-            # Category header: "1. Deal"
+            # Category header: "1. 유암코와 매각 추진 피투자회사"
             elements.append(
                 Paragraph(f"{cat_idx}. {xml_escape(cat.name)}", cat_style)
             )
-
-            if cat.subcategories:
-                for sub_idx, sub in enumerate(cat.subcategories):
-                    sub_letter = chr(ord("A") + sub_idx)
-                    # Subcategory header: "A. 경영권 인수 및 매각, 투자 유치"
-                    elements.append(
-                        Paragraph(
-                            f"{sub_letter}. {xml_escape(sub.name)}",
-                            subcat_style,
-                        )
-                    )
-
-                    if sub.sub_items:
-                        for si in sub.sub_items:
-                            # Sub-item header: "- 환경/폐기물"
-                            elements.append(
-                                Paragraph(
-                                    f"- {xml_escape(si.name)}",
-                                    subitem_style,
-                                )
-                            )
-                            _add_article_entries(si.articles)
-                            emitted_ids.update(si.articles)
-                    if sub.articles:
-                        _add_article_entries(sub.articles)
-                        emitted_ids.update(sub.articles)
-            if cat.articles:
-                _add_article_entries(cat.articles)
-                emitted_ids.update(cat.articles)
+            subs = [sub for sub in cat.subcategories
+                    if has(sub.articles) or any(has(si.articles) for si in sub.sub_items)]
+            for sub_idx, sub in enumerate(subs):
+                # Subcategory header: "A. 유암코"
+                elements.append(Paragraph(
+                    f"{chr(ord('A') + sub_idx)}. {xml_escape(sub.name)}", subcat_style))
+                for si in sub.sub_items:
+                    if has(si.articles):
+                        # Sub-item header: "- 반도체"
+                        elements.append(Paragraph(f"- {xml_escape(si.name)}", subitem_style))
+                        _add_article_entries(si.articles)
+                _add_article_entries(sub.articles)
+            _add_article_entries(cat.articles)
+            if not subs and not has(cat.articles):
+                elements.append(Paragraph("해당 기사 없음", empty_style))
     else:
         # No classification — flat list fallback
         for a in ordered_articles:

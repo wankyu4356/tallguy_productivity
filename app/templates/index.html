@@ -18,6 +18,17 @@
              data-clawd-x="0.66" data-clawd-sky="150"></div>
     </section>
 
+    {% if watchlist is defined and not watchlist.loaded %}
+    <a class="pending-review is-hint" href="/setup#wl-status">
+        <span class="pending-review__tag">관심 목록</span>
+        <span class="pending-review__body">
+            <strong>팀 검색식 엑셀을 올리면 피투자회사 기사를 알아봐요</strong>
+            <span>올리기 전에는 기사에 유암코 투자처라고 적혀 있을 때만 피투자회사로 분류해요. 엑셀은 이 PC에만 저장돼요.</span>
+        </span>
+        <span class="pending-review__go">설정에서 올리기 ▶</span>
+    </a>
+    {% endif %}
+
     {% if pending_review %}
     <a class="pending-review" href="{{ pending_review.url }}">
         <span class="pending-review__tag">검수 대기</span>
@@ -66,7 +77,7 @@
                     ('deal', 'case', 'Deal 섹션', '대기 중'),
                     ('finance', 'bars', 'Finance 섹션', '대기 중'),
                     ('invest', 'trend', 'Invest 섹션', '대기 중'),
-                    ('industry', 'factory', 'Industry 섹션', '헬스바이오 / 건설부동산 / 중소기업'),
+                    ('industry', 'factory', 'Industry 섹션', '문화콘텐츠를 뺀 %d개 분야' % (industry_sections | default(8))),
                     ('detail', 'doc', '상세정보 보완', '날짜/요약 추출'),
                 ] %}
                 {% if not loop.first %}<div class="crawl-stage-connector" aria-hidden="true"></div>{% endif %}
@@ -129,7 +140,7 @@
         <div class="step-card">
             <span class="step-no">STAGE 2</span>
             <h3><span data-pxi="robot" data-s="3"></span> 분류</h3>
-            <p>AI가 읽을 만한 기사를 추리고 Deal · Industry · Fundraising 목차로 나눕니다.</p>
+            <p>AI가 유암코 업무에 맞는 기사를 추리고 피투자회사 · 구조조정 · 법령 · M&amp;A 등 6개 목차로 나눕니다.</p>
         </div>
         <div class="step-card">
             <span class="step-no">STAGE 3</span>
@@ -253,6 +264,8 @@ async function startCrawl() {
 function connectCrawlSSE(sessionId) {
     const evtSource = new EventSource(`/api/progress/${sessionId}`);
     let currentActiveStage = 'stage-browser';
+    const industry = { done: 0, count: 0 };
+    const AREAS = {{ industry_sections | default(8) }};
 
     evtSource.onmessage = function(event) {
         const msg = event.data;
@@ -288,13 +301,19 @@ function connectCrawlSSE(sessionId) {
         if (msg.includes('Invest:') && msg.includes('수집 완료')) {
             setStage('stage-invest', 'done', msg.split('Invest:')[1]?.trim() || '완료');
         }
+        // Industry is read as eight sub-sections; the stage shows the running total.
         if (msg.includes('카테고리 수집 시작: Industry')) {
-            setStage('stage-industry', 'active', '수집 중...');
+            const area = (msg.split('Industry - ')[1] || '').trim();
+            setStage('stage-industry', 'active',
+                     `${area ? area + ' ' : ''}수집 중... (${industry.done}/${AREAS} 분야 · ${industry.count}개)`);
             currentActiveStage = 'stage-industry';
         }
         if (msg.includes('Industry') && msg.includes('수집 완료')) {
-            const m = msg.match(/Industry[^:]*:\s*(.*)/);
-            if (m) setStage('stage-industry', 'done', m[1].trim());
+            const m = msg.match(/Industry[^:]*:\s*(\d+)개/);
+            industry.done += 1;
+            industry.count += m ? Number(m[1]) : 0;
+            setStage('stage-industry', industry.done >= AREAS ? 'done' : 'active',
+                     `${industry.done}/${AREAS} 분야 · ${industry.count}개 수집`);
         }
         if (msg.includes('상세정보 보완 중')) {
             if (currentActiveStage === 'stage-industry') setStage('stage-industry', 'done', '완료');

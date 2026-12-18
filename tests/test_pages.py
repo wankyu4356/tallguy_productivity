@@ -5,10 +5,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
+from app.config import settings
 from app.models.schemas import (ArticleInfo, ArticleRecommendation, ArticleWithContent,
                                 ClassificationCategory, ClassificationSubcategory,
                                 ClassificationSubItem, ClassifiedOutput, ProgressState,
                                 SessionState, SessionStatus)
+from app.services import taxonomy, watchlist
 
 NOW = datetime(2026, 12, 18, 9, 0)
 ARTS = [ArticleInfo(id=f"a{i}", title=f"기사 제목 {i}", url=f"https://example.com/{i}",
@@ -57,6 +59,32 @@ def test_the_result_tree_lists_every_article_including_ones_filed_under_a_catego
     assert html.count('class="cat-3"') == len(ARTS)
     assert f"/api/download/{s.session_id}" in html
 
+
+
+def test_the_result_tree_shows_what_the_documents_show(session, client):
+    """Every category, but only the headings that hold an article, lettered in order."""
+    tree = taxonomy.empty_tree()
+    slot = taxonomy.slots(tree)
+    slot["sale_market"].append("a0")
+    slot["ind_semi"].append("a1")
+    slot["exit"].append("a2")
+    s = session(SessionStatus.DONE, selected_ids=IDS[:3],
+                classification=ClassifiedOutput(categories=tree, article_order=IDS[:3]),
+                articles_with_content=[ArticleWithContent(info=a) for a in ARTS[:3]])
+    html = client.get(f"/result/{s.session_id}").text
+    assert html.count('class="cat-1"') == 6
+    assert "A. 원매자 동향과 매각 대상 업황" in html and "A. 유암코" not in html
+    assert "A. 피투자회사 업종 동향" in html and "- 반도체" in html and "- 항공 부품" not in html
+    assert "A. 투자금 회수" in html and "B. " not in html
+    assert html.count("해당 기사 없음") == 3
+
+
+def test_home_suggests_uploading_the_team_workbook_until_there_is_one(client, monkeypatch):
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(settings, "ONBOARDED", True)
+    assert 'href="/setup#wl-status"' in client.get("/").text
+    monkeypatch.setattr(watchlist, "summary", lambda: {"loaded": True})
+    assert 'href="/setup#wl-status"' not in client.get("/").text
 
 def test_the_review_page_marks_recommendations_that_need_a_second_look(session, client):
     recs = [ArticleRecommendation(article_id="a0", recommended=True, reason="딜 규모가 큼"),

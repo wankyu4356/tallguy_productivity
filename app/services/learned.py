@@ -7,32 +7,29 @@ training signal there is — a few lines of prompt instead of a bigger model.
 from __future__ import annotations
 
 from app.config import settings
-from app.services import eval_store
+from app.services import eval_store, taxonomy
 from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
 # Table-of-contents path (as confirmed in the review page) → classification code.
-PLACEMENT_TO_CODE = {
-    "Deal > 경영권 인수 및 매각, 투자 유치": "acquisition_investment",
-    "Deal > 투자회수": "exit",
-    "Deal > 기타": "deal_etc",
-    "Industry > E&F 포트폴리오 관련 산업 업계 동향 > 환경/폐기물": "environment_waste",
-    "Industry > E&F 포트폴리오 관련 산업 업계 동향 > 건설/부동산": "construction_realestate",
-    "Industry > E&F 포트폴리오 관련 산업 업계 동향 > 바이오/헬스케어": "bio_healthcare",
-    "Industry > 기타 주요 산업 관련 업계 동향": "industry_etc",
-    "Fundraising, LP 이슈 및 GP 선정": "fundraising",
-}
+PLACEMENT_TO_CODE = taxonomy.placement_to_code()
+
+
+def _current(rec: dict) -> bool:
+    """Made under today's table of contents? Edits made under an earlier one
+    (another team's headings, other selection criteria) teach the wrong thing."""
+    return rec.get("taxonomy") == taxonomy.VERSION
 
 
 def _pairs(model_stage: str, label_stage: str, key: str):
     """Yield (model_record, label_record), newest label first.
 
     A label belongs to the latest model record saved before it that covers the
-    same articles.
+    same articles. Only records made under the current taxonomy count.
     """
-    models = eval_store.load(model_stage)
-    for label in reversed(eval_store.load(label_stage)):
+    models = [r for r in eval_store.load(model_stage) if _current(r)]
+    for label in reversed([r for r in eval_store.load(label_stage) if _current(r)]):
         ids = set(label.get(key) or [])
         if not ids:
             continue
@@ -60,7 +57,7 @@ def classification_corrections(limit: int | None = None) -> list[tuple[str, str,
                 human = PLACEMENT_TO_CODE.get(path)
                 model = proposed.get(aid)
                 title = titles.get(aid)
-                if not human or not model or not title or human == model or title in seen:
+                if not human or model not in taxonomy.CODES or not title or human == model or title in seen:
                     continue
                 seen.add(title)
                 out.append((title, model, human))

@@ -27,7 +27,7 @@ datas = [
     (str(ROOT / "app" / "templates"), "app/templates"),
     (str(ROOT / "app" / "static"), "app/static"),
 ]
-for pkg in ("selenium", "reportlab", "docx"):
+for pkg in ("selenium", "reportlab", "docx", "openpyxl"):
     try:
         datas += collect_data_files(pkg)
     except Exception:
@@ -53,6 +53,9 @@ hiddenimports = [
     # Tray app (background run, first-run setup).
     "app.tray", "app.utils.console", "app.utils.instance", "app.utils.autostart",
     "app.services.device_key",
+    # UAMCO table of contents and the team's search-query workbook.
+    "app.services.taxonomy", "app.services.watchlist", "app.services.sections",
+    "openpyxl", "et_xmlfile",
     "pystray", "pystray._win32", "PIL.Image", "PIL.IcoImagePlugin", "PIL.PngImagePlugin",
     # selenium >= 4.28 resolves webdriver.Edge lazily through importlib, so
     # these never show up in the import graph. Named explicitly so a failure
@@ -69,7 +72,8 @@ hiddenimports = [
     "selenium.webdriver.support.ui",
     "selenium.webdriver.support.expected_conditions",
 ]
-for pkg in ("pydantic", "pydantic_settings", "anthropic", "selenium", "pypdf", "docx"):
+for pkg in ("pydantic", "pydantic_settings", "anthropic", "selenium", "pypdf", "docx",
+            "openpyxl"):
     try:
         hiddenimports += collect_submodules(pkg)
     except Exception as exc:  # keep building, but say what was skipped

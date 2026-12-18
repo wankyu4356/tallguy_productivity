@@ -244,6 +244,39 @@ async def device_status():
             "agent": {"running": running, "registered": registered}}
 
 
+# --- team watchlist (the clipping search-query workbook) ---------------------
+# The workbook is internal: only the parsed list is kept, on this PC
+# (state/watchlist.json), and it goes nowhere but the prompts sent to Claude.
+
+@router.get("/api/setup/watchlist")
+async def watchlist_status():
+    from app.services import watchlist
+    return {"ok": True, **watchlist.summary()}
+
+
+@router.post("/api/setup/watchlist")
+async def upload_watchlist(file: UploadFile = File(...)):
+    from app.services import watchlist
+
+    data = await file.read(watchlist.MAX_BYTES + 1)
+    try:
+        info = await asyncio.to_thread(watchlist.import_workbook, data, file.filename or "")
+    except ValueError as e:
+        return _bad(str(e))
+    except OSError as e:
+        logger.error(f"관심 목록 저장 실패: {e}")
+        return _bad("목록을 저장하지 못했어요. 앱 폴더에 쓸 수 있는지 확인해 주세요.", 500)
+    return {"ok": True, **info}
+
+
+@router.delete("/api/setup/watchlist")
+async def delete_watchlist():
+    from app.services import watchlist
+    watchlist.clear()
+    logger.info("관심 목록 삭제")
+    return {"ok": True, **watchlist.summary()}
+
+
 # --- the daily unattended run and start-at-sign-in ---------------------------
 
 class ScheduleRequest(BaseModel):

@@ -14,7 +14,7 @@
             {% if wizard %}
             <p class="eyebrow"><span data-pxi="star"></span> FIRST RUN</p>
             <h1>반가워요! 몇 가지만 준비할게요</h1>
-            <p class="page-sub">Claude 키 · 더벨 계정 · 기기 인증 파일 · 자동화 순서로 진행돼요. 3분이면 끝나요.</p>
+            <p class="page-sub">Claude 키 · 더벨 계정 · 기기 인증 파일 · 팀 엑셀 · 자동화 순서로 진행돼요. 3분이면 끝나요.</p>
             {% else %}
             <p class="eyebrow"><span data-pxi="gear"></span> SETTINGS</p>
             <h1>설정</h1>
@@ -30,8 +30,9 @@
         <li data-step="1"><button type="button" data-goto="1"><span class="st-dot">1</span><span class="st-label">Claude 연결</span></button></li>
         <li data-step="2"><button type="button" data-goto="2"><span class="st-dot">2</span><span class="st-label">더벨 계정</span></button></li>
         <li data-step="3"><button type="button" data-goto="3"><span class="st-dot">3</span><span class="st-label">기기 인증</span></button></li>
-        <li data-step="4"><button type="button" data-goto="4"><span class="st-dot">4</span><span class="st-label">자동화</span></button></li>
-        <li data-step="5"><button type="button" data-goto="5"><span class="st-dot">5</span><span class="st-label">완료</span></button></li>
+        <li data-step="4"><button type="button" data-goto="4"><span class="st-dot">4</span><span class="st-label">관심 목록</span></button></li>
+        <li data-step="5"><button type="button" data-goto="5"><span class="st-dot">5</span><span class="st-label">자동화</span></button></li>
+        <li data-step="6"><button type="button" data-goto="6"><span class="st-dot">6</span><span class="st-label">완료</span></button></li>
     </ol>
 
     <div class="setup-grid">
@@ -55,7 +56,7 @@
                 <div class="panel-head">
                     <span data-pxi="robot" data-s="3"></span>
                     <div>
-                        <div class="panel-step wz-only">STEP 1 / 4</div>
+                        <div class="panel-step wz-only">STEP 1 / 5</div>
                         <h2 tabindex="-1">Claude 연결</h2>
                         <p>기사 추천과 목차 분류에 쓰는 Claude API 키와 모델이에요.</p>
                     </div>
@@ -120,7 +121,7 @@
                 <div class="panel-head">
                     <span data-pxi="person" data-s="3"></span>
                     <div>
-                        <div class="panel-step wz-only">STEP 2 / 4 · 선택</div>
+                        <div class="panel-step wz-only">STEP 2 / 5 · 선택</div>
                         <h2 tabindex="-1">더벨 계정</h2>
                         <p>입력하면 기사 수집 때 자동으로 로그인해요. 비워 두면 열리는 브라우저 창에서 직접 로그인하면 돼요.</p>
                     </div>
@@ -158,7 +159,7 @@
                 <div class="panel-head">
                     <span data-pxi="lock" data-s="3"></span>
                     <div>
-                        <div class="panel-step wz-only">STEP 3 / 4</div>
+                        <div class="panel-step wz-only">STEP 3 / 5</div>
                         <h2 tabindex="-1">기기 인증 파일</h2>
                         <p>원래 쓰던 PC의 인증 파일을 올리면 이 PC에서도 같은 PC로 인식돼 로그인할 수 있어요.</p>
                     </div>
@@ -199,13 +200,64 @@
                 </div>
             </form>
 
-            <!-- 4 · automation ------------------------------------------------- -->
+            <!-- 4 · team watchlist --------------------------------------------- -->
             <form class="card panel" data-step="4" novalidate
+                  data-say="팀의 뉴스 클리핑 검색식 엑셀을 주세요.&#10;피투자회사와 협업 운용사를 알아 두면 목차를 더 정확히 나눠요.">
+                <div class="panel-head">
+                    <span data-pxi="doc" data-s="3"></span>
+                    <div>
+                        <div class="panel-step wz-only">STEP 4 / 5</div>
+                        <h2 tabindex="-1">관심 목록 · 팀 검색식 엑셀</h2>
+                        <p>'뉴스클리핑 검색식' 엑셀을 올리면 피투자회사, 매각 추진 회사, 협업 운용사를 알아보고 유암코 목차에 맞게 나눠요.</p>
+                    </div>
+                </div>
+
+                <div class="key-status" id="wl-status">
+                    <span data-pxi="doc" data-s="3" id="wl-icon"></span>
+                    <div class="key-main">
+                        <strong id="wl-title">관심 목록을 확인하는 중…</strong>
+                        <span class="key-mask" id="wl-sub"></span>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-danger" id="btn-wl-delete" hidden><span data-pxi="trash"></span> 삭제</button>
+                </div>
+
+                <div class="drop" id="wl-drop">
+                    <span data-pxi="upload" data-s="4"></span>
+                    <strong>엑셀 파일(.xlsx)을 여기로 끌어다 놓으세요</strong>
+                    <span>또는</span>
+                    <button type="button" class="btn btn-sm" id="btn-wl-pick"><span data-pxi="folder"></span> 파일 고르기</button>
+                    <input type="file" id="wl-file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+                </div>
+                <div class="result-line" id="wl-result" role="status"></div>
+
+                <details class="wl-preview" id="wl-preview" hidden>
+                    <summary>읽은 목록 보기</summary>
+                    <div class="wl-groups" id="wl-groups"></div>
+                </details>
+
+                <div class="note" style="margin-top: 18px;">
+                    <span data-pxi="info"></span>
+                    <div>
+                        <p><strong>엑셀은 이 PC에만 남아요.</strong> 회사 이름과 업종 키워드만 뽑아 앱 폴더(state)에 저장하고, 분류할 때 Claude에게만 보내요. 엑셀 원본은 보관하지 않아요.</p>
+                        <p>'피투자회사' 시트(회사 · 구분 열)와 '검색식' 시트를 읽어요. 목록이 바뀌면 새 엑셀을 다시 올리면 돼요.</p>
+                    </div>
+                </div>
+
+                <div class="panel-nav wz-only">
+                    <button type="button" class="btn btn-ghost" data-prev><span data-pxi="back"></span> 이전</button>
+                    <span class="spacer"></span>
+                    <button type="button" class="btn btn-ghost" data-skip>건너뛰기</button>
+                    <button type="submit" class="btn btn-primary">다음 <span data-pxi="play"></span></button>
+                </div>
+            </form>
+
+            <!-- 5 · automation ------------------------------------------------- -->
+            <form class="card panel" data-step="5" novalidate
                   data-say="평일마다 정해진 시각에 제가 알아서 클리핑해 둘까요?&#10;시각과 완성본을 복사할 폴더를 골라 주세요.">
                 <div class="panel-head">
                     <span data-pxi="clock" data-s="3"></span>
                     <div>
-                        <div class="panel-step wz-only">STEP 4 / 4</div>
+                        <div class="panel-step wz-only">STEP 5 / 5</div>
                         <h2 tabindex="-1">자동화 · 저장 위치</h2>
                         <p>지금 정하지 않아도 돼요. 나중에 설정에서 언제든 바꿀 수 있어요.</p>
                     </div>
@@ -249,8 +301,8 @@
                 <div class="result-line" data-msg role="status"></div>
             </form>
 
-            <!-- 5 · done ------------------------------------------------------- -->
-            <form class="card panel" data-step="5" novalidate
+            <!-- 6 · done ------------------------------------------------------- -->
+            <form class="card panel" data-step="6" novalidate
                   data-say="준비 끝! 이제 같이 일해요.&#10;브라우저를 닫아도 저는 트레이에서 기다리고 있을게요.">
                 <div class="panel-head">
                     <span data-pxi="star" data-s="3"></span>
@@ -297,6 +349,7 @@
         agent: null,
         schedule: null,
         autostart: null,
+        watchlist: null,
         skipped: new Set(),
     };
     const panels = Array.from(document.querySelectorAll('.panel'));
@@ -347,7 +400,7 @@
 
     /* ---- steps (wizard) ------------------------------------------------ */
     function go(n, focus = true) {
-        n = Math.max(1, Math.min(5, n));
+        n = Math.max(1, Math.min(6, n));
         state.step = n;
         state.reached = Math.max(state.reached, n);
         panels.forEach(p => p.classList.toggle('is-current', p.dataset.step === String(n)));
@@ -364,8 +417,9 @@
         if (c) c.hush();
         guide(p.dataset.say || '');
         if (n === 3) loadDeviceStatus();
-        if (n === 4) loadToggles();
-        if (n === 5) { buildSummary(); clawdSay('cheer', { big: true, text: '준비 끝! 최고예요!' }); }
+        if (n === 4) loadWatchlist();
+        if (n === 5) loadToggles();
+        if (n === 6) { buildSummary(); clawdSay('cheer', { big: true, text: '준비 끝! 최고예요!' }); }
         else clawdSay('hop');
         if (focus) {
             const h = p.querySelector('h2');
@@ -611,7 +665,134 @@
         renderAgent();
     }
 
-    /* ---- 4 · automation ----------------------------------------------------- */
+    /* ---- 4 · team watchlist -------------------------------------------- */
+    const wlDrop = document.getElementById('wl-drop');
+    const wlFile = document.getElementById('wl-file');
+    const wlResult = document.getElementById('wl-result');
+    const WL_GROUPS = [['sale', '매각 추진'], ['buyout', 'Buy-out'], ['other', '그 밖의 피투자회사']];
+
+    function showWatchlist(info) {
+        const on = !!(info && info.loaded);
+        state.watchlist = on ? info : null;
+        document.getElementById('wl-status').classList.toggle('is-set', on);
+        const icon = document.getElementById('wl-icon');
+        icon.setAttribute('data-pxi', on ? 'check' : 'doc');
+        if (window.PixelIcons) PixelIcons.render(icon.parentNode);
+        const c = on ? info.counts : null;
+        document.getElementById('wl-title').textContent = on
+            ? `피투자회사 ${c.companies}곳 · 운용사 ${c.partners}곳을 알고 있어요`
+            : '아직 등록된 엑셀이 없어요';
+        const dates = on ? Object.entries(info.changed_on || {}).filter(([, v]) => v).map(([k, v]) => `${k} ${v}`).join(' · ') : '';
+        document.getElementById('wl-sub').textContent = on
+            ? `${info.source_name ? info.source_name + ' · ' : ''}매각 추진 ${c.sale} · Buy-out ${c.buyout} · 기타 ${c.other}${dates ? ' · ' + dates + ' 기준' : ''}`
+            : '없어도 쓸 수 있지만, 피투자회사 기사는 본문에 유암코가 나올 때만 알아봐요.';
+        document.getElementById('btn-wl-delete').hidden = !on;
+        const box = document.getElementById('wl-groups');
+        box.innerHTML = '';
+        if (on) {
+            const add = (label, names) => {
+                if (!names || !names.length) return;
+                const row = document.createElement('p');
+                const b = document.createElement('strong');
+                b.textContent = `${label} (${names.length}) `;
+                row.appendChild(b);
+                row.appendChild(document.createTextNode(names.join(', ')));
+                box.appendChild(row);
+            };
+            WL_GROUPS.forEach(([k, label]) => add(label, info.groups[k]));
+            add('Co-GP 파트너', info.partners);
+            add('NPL 투자사', info.npl_peers);
+        }
+        document.getElementById('wl-preview').hidden = !on;
+    }
+
+    let wlLoaded = false;
+    async function loadWatchlist() {
+        if (wlLoaded) return;
+        wlLoaded = true;
+        try {
+            const res = await fetch('/api/setup/watchlist');
+            showWatchlist(await res.json());
+        } catch (_) {
+            showWatchlist(null);
+        }
+    }
+
+    async function uploadWatchlist(file) {
+        if (!file) return;
+        if (!/\.xlsx$/i.test(file.name)) {
+            wlResult.className = 'result-line is-err';
+            wlResult.textContent = '엑셀(.xlsx) 파일만 올릴 수 있어요.';
+            clawdSay('sad');
+            return;
+        }
+        if (file.size > 5 * 1024 * 1024) {
+            wlResult.className = 'result-line is-err';
+            wlResult.textContent = '파일이 너무 커요 (5MB 이하).';
+            clawdSay('sad');
+            return;
+        }
+        wlResult.className = 'result-line is-busy';
+        wlResult.textContent = '엑셀을 읽는 중…';
+        wlDrop.classList.add('is-busy');
+        clawdSay('think', { prop: 'lens' });
+        try {
+            const fd = new FormData();
+            fd.append('file', file, file.name);
+            const res = await fetch('/api/setup/watchlist', { method: 'POST', body: fd });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok) throw new Error(data.message || `올리지 못했어요 (${res.status})`);
+            wlLoaded = true;
+            showWatchlist(data);
+            wlResult.className = 'result-line is-ok';
+            wlResult.textContent = `등록했어요! 피투자회사 ${data.counts.companies}곳을 읽었어요. '읽은 목록 보기'에서 확인해 보세요.`;
+            state.skipped.delete(4);
+            clawdSay('rest');
+            clawdSay('cheer', { text: '냠냠, 다 외웠어요!' });
+        } catch (err) {
+            wlResult.className = 'result-line is-err';
+            wlResult.textContent = err.message;
+            clawdSay('rest');
+            clawdSay('sad', { text: '이 엑셀은 못 읽겠어요.' });
+        } finally {
+            wlDrop.classList.remove('is-busy');
+            wlFile.value = '';
+        }
+    }
+
+    document.getElementById('btn-wl-pick').addEventListener('click', () => wlFile.click());
+    wlFile.addEventListener('change', () => uploadWatchlist(wlFile.files[0]));
+    ['dragenter', 'dragover'].forEach(t => wlDrop.addEventListener(t, (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        if (!wlDrop.classList.contains('is-over')) { wlDrop.classList.add('is-over'); clawdSay('surprise'); }
+    }));
+    ['dragleave', 'dragend'].forEach(t => wlDrop.addEventListener(t, (e) => {
+        if (!wlDrop.contains(e.relatedTarget)) wlDrop.classList.remove('is-over');
+    }));
+    wlDrop.addEventListener('drop', (e) => {
+        e.preventDefault();
+        wlDrop.classList.remove('is-over');
+        uploadWatchlist(e.dataTransfer.files && e.dataTransfer.files[0]);
+    });
+
+    document.getElementById('btn-wl-delete').addEventListener('click', async () => {
+        const ok = await UI.confirm('등록한 관심 목록을 지울까요?\n지우면 피투자회사 기사를 이름만으로는 알아보지 못해요.',
+                                    { ok: '지우기', danger: true });
+        if (!ok) return;
+        try {
+            const res = await fetch('/api/setup/watchlist', { method: 'DELETE' });
+            showWatchlist(await res.json());
+            wlResult.className = 'result-line';
+            wlResult.textContent = '관심 목록을 지웠어요.';
+            clawdSay('wave');
+        } catch (err) {
+            wlResult.className = 'result-line is-err';
+            wlResult.textContent = '지우지 못했어요: ' + err.message;
+        }
+    });
+
+    /* ---- 5 · automation ----------------------------------------------------- */
     const timeInput = document.getElementById('auto-time');
     const scheduleToggle = document.getElementById('schedule-toggle');
     const autostartToggle = document.getElementById('autostart-toggle');
@@ -699,7 +880,7 @@
         savedTime = t;
     }
 
-    /* ---- 5 · summary + finish -------------------------------------------- */
+    /* ---- 6 · summary + finish -------------------------------------------- */
     function buildSummary() {
         const rows = [
             ['Claude', state.configured, state.configured ? `연결됨 · ${chosenModel()}` : 'API 키 없음 — 1단계에서 넣어 주세요'],
@@ -710,6 +891,9 @@
             ['기기 인증', state.keySet, state.keySet
                 ? `인증 파일 등록됨${state.keyIssued ? ' · 발급 ' + state.keyIssued : ''}`
                 : (state.agent && state.agent.registered ? '이 PC의 보안 프로그램 사용' : '아직 없음 — 로그인이 안 되면 3단계로')],
+            ['관심 목록', !!state.watchlist, state.watchlist
+                ? `피투자회사 ${state.watchlist.counts.companies}곳 · 운용사 ${state.watchlist.counts.partners}곳`
+                : '아직 없음 — 4단계에서 팀 엑셀을 올려 주세요'],
             ['자동 클리핑', IS_WIN && scheduleToggle.checked,
                 IS_WIN && scheduleToggle.checked ? `평일 ${timeInput.value}` : '꺼짐 — 필요할 때 직접 시작'],
             ['복사 폴더', !!document.getElementById('delivery-dir').value.trim(),
@@ -741,7 +925,7 @@
     }
 
     /* ---- submit: next (wizard) or save (settings) ------------------------ */
-    const SAVERS = { 1: save1, 2: save2, 3: async () => {}, 4: save4 };
+    const SAVERS = { 1: save1, 2: save2, 3: async () => {}, 4: async () => {}, 5: save4 };
     panels.forEach((form) => {
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -750,7 +934,7 @@
             msg(form, '');
             busy(btn, true);
             try {
-                if (step === 5) { await finish(btn); return; }
+                if (step === 6) { await finish(btn); return; }
                 await SAVERS[step](form);
                 if (WIZARD) {
                     go(step + 1);
@@ -782,6 +966,7 @@
     } else {
         guide('바꿀 항목을 고르면 제가 설명해 드릴게요.\n저장 버튼은 항목마다 따로 있어요.');
         loadDeviceStatus();
+        loadWatchlist();
         loadToggles();
     }
 })();

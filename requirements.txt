@@ -7,6 +7,7 @@ anthropic>=1.2.0
 pypdf>=5.1.0
 reportlab>=4.0.0
 python-docx>=1.1.0
+openpyxl>=3.1.0        # reads the team's search-query workbook (관심 목록)
 holidays>=0.60
 python-dateutil>=2.9.0
 pydantic-settings>=2.5.0

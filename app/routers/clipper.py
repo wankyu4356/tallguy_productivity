@@ -96,8 +96,8 @@ def _placement_of(classification) -> dict[str, str]:
 def _record_label(stage: str, payload: dict) -> None:
     """Keep what the person confirmed — the answer key for tools/eval_llm.py."""
     try:
-        from app.services import eval_store
-        eval_store.save(stage, payload)
+        from app.services import eval_store, taxonomy
+        eval_store.save(stage, {"taxonomy": taxonomy.VERSION, **payload})
     except Exception as e:
         logger.debug(f"eval 라벨 기록 실패: {e}")
 
@@ -502,13 +502,15 @@ async def _reclassify_task(session_id: str):
         session.progress_messages.append("AI 재분류 중 (심층 분석 모드 — 시간이 더 걸릴 수 있습니다)...")
         _set_progress(session, "classify", "AI 재분류 중 (심층 분석)")
 
-        # Identify issues from previous classification
+        # What the first pass got visibly wrong. Empty headings are not on the
+        # list: most of the table of contents is empty on any given day, and
+        # telling the model so pushed it to fill them with the wrong articles.
         prev_issues = ""
-        if session.classification:
-            from app.services.llm_classifier import _find_empty_categories
-            empty = _find_empty_categories(session.classification)
-            if empty:
-                prev_issues = f"이전 분류에서 다음 카테고리가 비어있었습니다: {', '.join(empty)}"
+        prev = session.classification
+        if prev and prev.is_fallback:
+            prev_issues = f"이전 분류가 실패해 모든 기사가 한곳에 모였습니다 ({prev.fallback_reason[:80]})."
+        elif prev and prev.unclassified_count:
+            prev_issues = f"이전 분류에서 {prev.unclassified_count}건이 빠졌습니다."
 
         t_classify = _time.time()
         classification = await classify_articles(

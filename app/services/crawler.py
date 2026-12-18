@@ -28,6 +28,7 @@ from app.models.schemas import ArticleInfo
 from app.services.browser import (
     SeleniumContext, grant_thebell_permissions, permission_requests,
 )
+from app.services.sections import SECTION_CODES  # which sections a run reads
 from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -35,18 +36,6 @@ logger = get_logger(__name__)
 THEBELL_BASE = "https://www.thebell.co.kr"
 THEBELL_LOGIN_URL = f"{THEBELL_BASE}/LoginCert/Login.asp"
 THEBELL_LOGIN_PROC_URL = f"{THEBELL_BASE}/LoginCert/LoginProc.asp"
-
-# Target sections: (display_label, section_code)
-# URL pattern: /front/NewsList.asp?Code={code}
-# Code mapping: 01xx=Deal, 02xx=Finance, 03xx=Invest, 04xx=Industry
-SECTION_CODES = [
-    ("Deal",                "0100"),  # Deal 전체
-    ("Finance",             "0200"),  # Finance 전체
-    ("Invest",              "0300"),  # Invest 전체
-    ("Industry - 헬스바이오",  "0406"),
-    ("Industry - 건설부동산",  "0407"),
-    ("Industry - 중소기업",    "0408"),
-]
 
 
 # Pages read per section before giving up. 20 was enough for one day but cut a

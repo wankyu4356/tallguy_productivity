@@ -16,29 +16,26 @@ def generate_docx(
     output_path: Path,
     date_str: str,
 ) -> Path:
-    """Generate the DOCX table of contents matching the required template.
+    """Generate the DOCX table of contents.
 
-    Template:
-    [더벨]
-    1. Deal
-       A. 경영권 인수 및 매각, 투자 유치
+    Layout (the headings come from app/services/taxonomy.py):
+    (더벨) Daily News Clipping <date>
+    1. 유암코와 매각 추진 피투자회사
+       A. 유암코
           (1) article title
-       B. 투자회수
+       B. 원매자 동향과 매각 대상 업황
           (1) article title
-       C. 기타
-          (1) article title
-    2. Industry
-       A. E&F 포트폴리오 관련 산업 업계 동향
-          - 환경/폐기물
+    2. 피투자회사 동향
+       A. 피투자회사 업종 동향
+          - 반도체
             (1) article title
-          - 건설/부동산
-            (1) article title
-          - 바이오/헬스케어
-            (1) article title
-       B. 기타 주요 산업 관련 업계 동향
-          (1) article title
-    3. Fundraising, LP 이슈 및 GP 선정
-       (1) article title
+    3. 부실기업과 구조조정
+       해당 기사 없음
+    ...
+
+    All six categories always print, so their numbers mean the same thing
+    every day. Subcategories and items print only when they hold an article,
+    lettered in order of what is printed.
     """
     articles_map = {a.info.id: a for a in articles}
 
@@ -60,10 +57,10 @@ def generate_docx(
     doc.add_paragraph()  # Blank line
 
     # Fixed indent levels (cm)
-    _INDENT_CAT = Cm(0)       # 1. Deal
-    _INDENT_SUB = Cm(0.8)     # A. 경영권 인수 및 매각
-    _INDENT_ITEM = Cm(1.6)    # - 환경/폐기물
-    _INDENT_ART_L1 = Cm(0.8)  # articles under category (Fundraising)
+    _INDENT_CAT = Cm(0)       # 1. 유암코와 매각 추진 피투자회사
+    _INDENT_SUB = Cm(0.8)     # A. 유암코
+    _INDENT_ITEM = Cm(1.6)    # - 반도체
+    _INDENT_ART_L1 = Cm(0.8)  # articles filed on a category itself
     _INDENT_ART_L2 = Cm(1.6)  # articles under subcategory
     _INDENT_ART_L3 = Cm(2.4)  # articles under sub-item
 
@@ -84,47 +81,40 @@ def generate_docx(
                 run = p.add_run(f"({count})  {title_text}")
                 run.font.size = Pt(10)
 
-    for cat_num, cat in enumerate(classification.categories, 1):
+    def has(ids: list[str]) -> bool:
+        return any(aid in articles_map for aid in ids)
+
+    def heading(text: str, indent, size: int, bold: bool, before: int, after: int = 2):
         p = doc.add_paragraph()
-        p.paragraph_format.left_indent = _INDENT_CAT
+        p.paragraph_format.left_indent = indent
         p.paragraph_format.first_line_indent = Cm(0)
-        p.paragraph_format.space_before = Pt(12)
-        p.paragraph_format.space_after = Pt(2)
-        run = p.add_run(f"{cat_num}. {cat.name}")
-        run.bold = True
-        run.font.size = Pt(12)
+        p.paragraph_format.space_before = Pt(before)
+        p.paragraph_format.space_after = Pt(after)
+        run = p.add_run(text)
+        run.bold = bold
+        run.font.size = Pt(size)
+        return run
 
-        if cat.subcategories:
-            # Subcategories
-            for sub_idx, sub in enumerate(cat.subcategories):
-                sub_letter = chr(65 + sub_idx)  # A, B, C...
-
-                p = doc.add_paragraph()
-                p.paragraph_format.left_indent = _INDENT_SUB
-                p.paragraph_format.first_line_indent = Cm(0)
-                p.paragraph_format.space_before = Pt(6)
-                p.paragraph_format.space_after = Pt(2)
-                run = p.add_run(f"{sub_letter}. {sub.name}")
-                run.bold = True
-                run.font.size = Pt(11)
-
-                if sub.sub_items:
-                    # Sub-items (e.g., 환경/폐기물, 건설/부동산, etc.)
-                    for sub_item in sub.sub_items:
-                        p = doc.add_paragraph()
-                        p.paragraph_format.left_indent = _INDENT_ITEM
-                        p.paragraph_format.first_line_indent = Cm(0)
-                        p.paragraph_format.space_before = Pt(4)
-                        p.paragraph_format.space_after = Pt(1)
-                        run = p.add_run(f"- {sub_item.name}")
-                        run.font.size = Pt(10)
-
-                        if sub_item.articles:
-                            add_articles(sub_item.articles, indent=_INDENT_ART_L3)
-                if sub.articles:
-                    add_articles(sub.articles, indent=_INDENT_ART_L2)
-        if cat.articles:
+    for cat_num, cat in enumerate(classification.categories, 1):
+        heading(f"{cat_num}. {cat.name}", _INDENT_CAT, 12, True, 12)
+        printed = False
+        subs = [s for s in cat.subcategories
+                if has(s.articles) or any(has(i.articles) for i in s.sub_items)]
+        for sub_idx, sub in enumerate(subs):
+            heading(f"{chr(65 + sub_idx)}. {sub.name}", _INDENT_SUB, 11, True, 6)
+            for sub_item in sub.sub_items:
+                if has(sub_item.articles):
+                    heading(f"- {sub_item.name}", _INDENT_ITEM, 10, False, 4, 1)
+                    add_articles(sub_item.articles, indent=_INDENT_ART_L3)
+            if has(sub.articles):
+                add_articles(sub.articles, indent=_INDENT_ART_L2)
+            printed = True
+        if has(cat.articles):
             add_articles(cat.articles, indent=_INDENT_ART_L1)
+            printed = True
+        if not printed:
+            run = heading("해당 기사 없음", _INDENT_SUB, 10, False, 2)
+            run.italic = True
 
     doc.save(str(output_path))
     logger.info(f"DOCX generated: {output_path}")

@@ -27,30 +27,42 @@
         </ul>
         {% endif %}
     {% endmacro %}
+    {#- Same layout as the Word and PDF contents: every category, but only the
+        subcategories and items that hold an article, lettered in that order. -#}
     <div class="card">
         <h2 class="card-title"><span data-pxi="doc"></span> 이렇게 분류했어요</h2>
         <ul class="classification-tree">
             {% for cat in session.classification.categories %}
+            {% set subs = [] %}
+            {% for sub in cat.subcategories %}
+                {% set ns = namespace(n=sub.articles | select("in", titles) | list | length) %}
+                {% for si in sub.sub_items %}{% set ns.n = ns.n + (si.articles | select("in", titles) | list | length) %}{% endfor %}
+                {% if ns.n %}{% set _ = subs.append(sub) %}{% endif %}
+            {% endfor %}
+            {% set own = cat.articles | select("in", titles) | list %}
             <li class="cat-1">{{ loop.index }}. {{ cat.name }}
-                {{ article_list(cat.articles) }}
-                {% if cat.subcategories %}
+                {% if subs %}
                 <ul>
-                    {% for sub in cat.subcategories %}
+                    {% for sub in subs %}
                     <li class="cat-2">{{ "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[loop.index0] }}. {{ sub.name }}
-                        {{ article_list(sub.articles) }}
-                        {% if sub.sub_items %}
+                        {% set items = [] %}
+                        {% for si in sub.sub_items %}{% if si.articles | select("in", titles) | list %}{% set _ = items.append(si) %}{% endif %}{% endfor %}
+                        {% if items %}
                         <ul>
-                            {% for si in sub.sub_items %}
+                            {% for si in items %}
                             <li class="cat-2">- {{ si.name }}
                                 {{ article_list(si.articles) }}
                             </li>
                             {% endfor %}
                         </ul>
                         {% endif %}
+                        {{ article_list(sub.articles) }}
                     </li>
                     {% endfor %}
                 </ul>
                 {% endif %}
+                {{ article_list(own) }}
+                {% if not subs and not own %}<p class="cat-empty">해당 기사 없음</p>{% endif %}
             </li>
             {% endfor %}
         </ul>

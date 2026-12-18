@@ -147,6 +147,8 @@ function renderTree(tree) {
                 catArticleCount += (sub.articles || []).length;
                 const subList = createSortableList(sub.articles || [],
                     `${cat.name} › ${sub.name}`);
+                // Split into items: while empty it would only repeat the last (기타) item.
+                if (sub.sub_items && sub.sub_items.length > 0) subList.classList.add('ri-tail');
                 subSection.appendChild(subList);
 
                 catCard.appendChild(subSection);
