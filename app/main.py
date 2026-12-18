@@ -114,8 +114,8 @@ async def index(request: Request):
     if not settings.is_configured or not settings.ONBOARDED:
         return RedirectResponse("/setup", status_code=307)
 
+    from app.services import sections
     from app.services.business_day import get_clipping_window
-    from app.services.sections import SECTION_CODES
     date_from, date_to = get_clipping_window()
     return templates.TemplateResponse(request, "index.html", {
         "date_from": date_from,
@@ -125,7 +125,7 @@ async def index(request: Request):
         "sessions": sessions,
         "pending_review": load_pending_review(),
         "watchlist": _watchlist_summary(),
-        "industry_sections": sum(1 for label, _ in SECTION_CODES if label.startswith("Industry")),
+        "crawl_groups": {g["name"]: g for g in sections.overview()},
     })
 
 

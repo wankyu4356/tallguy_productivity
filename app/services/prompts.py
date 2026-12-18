@@ -7,21 +7,35 @@ and recent review edits (app/services/learned.py) are appended at run time.
 """
 from app.services import taxonomy
 
-# The bare table of contents, for people and tests.
-CLASSIFICATION_TAXONOMY = taxonomy.headings()
-
 _ROLE = """유암코(연합자산관리, UAMCO)는 은행들이 함께 세운 기업구조조정 전문회사입니다.
 - 부실채권(NPL)을 사서 회수합니다.
 - 구조조정 기업에 투자합니다(CR): 회생·워크아웃 기업 인수, 출자전환, 신규 자금, 정상화 뒤 매각으로 회수.
 - PF 정상화 펀드, 기업구조혁신펀드 등 구조조정 펀드를 운용하고, 다른 운용사와 펀드를 공동 운용(Co-GP)합니다."""
 
-RECOMMEND_SYSTEM_PROMPT = f"""당신은 유암코의 뉴스 클리핑 담당자입니다. 더벨 기사 가운데 유암코 업무에 쓸 기사를 고릅니다.
+
+def classification_taxonomy(toc: taxonomy.Toc | None = None) -> str:
+    """The bare table of contents, for people and tests."""
+    return (toc or taxonomy.current()).headings()
+
+
+def _industry_names(toc: taxonomy.Toc) -> str:
+    return ", ".join(i.name for i in toc.industries)
+
+
+def recommend_system_prompt(toc: taxonomy.Toc | None = None) -> str:
+    """The triage prompt. The industries to follow are the ones chosen on the
+    settings page, so what is picked matches the headings it will go under."""
+    toc = toc or taxonomy.current()
+    watched = _industry_names(toc)
+    industries = (f"와 업황을 챙기는 업종({watched})" if watched
+                  else "와 그 회사들의 업종 업황")
+    return f"""당신은 유암코의 뉴스 클리핑 담당자입니다. 더벨 기사 가운데 유암코 업무에 쓸 기사를 고릅니다.
 
 {_ROLE}
 
 ## 고를 기사 (클리핑 목차)
 1. 유암코와 매각 추진 피투자회사: 유암코가 나오는 기사, 매각 추진 회사, 원매자 후보의 인수 동향, 매각 대상 업종의 업황
-2. 피투자회사 동향: 관심 목록의 피투자회사(Buy-out 우선)와 그 주요 업종의 업황
+2. 피투자회사 동향: 관심 목록의 피투자회사(Buy-out 우선){industries}
 3. 부실기업과 구조조정: 부실 징후, 회생·파산, 워크아웃, 구조조정 기업의 매각·인수, 부동산 PF, 업종 구조조정, NPL 매각, 금융권 연체율
 4. 구조조정 법령과 판례: 기촉법, 채무자회생법, 도산 판례, 사모펀드 법제, 의무공개매수, 채권 회수 법제, 기업활력법
 5. M&A와 자본시장: 사모펀드 인수·매각, 경영권 매각과 입찰, 거래 종결, 메자닌·유상증자, 투자금 회수, 인수금융
@@ -31,7 +45,7 @@ RECOMMEND_SYSTEM_PROMPT = f"""당신은 유암코의 뉴스 클리핑 담당자�
 3 = 반드시 포함: 유암코·매각 추진 회사·Buy-out 피투자회사 기사, 회생·워크아웃 기업의 매각과 인수,
     중견 이상 기업의 부실·회생, 대규모 NPL 매각, 구조조정 법 개정 확정
 2 = 포함 권장: 그 밖의 피투자회사, 부실 징후, PF 정리, 구조조정 펀드, NPL 경쟁사, Co-GP 파트너,
-    사모펀드 거래와 경영권 매각, 피투자회사·매각 대상 업종의 업황, 법안 논의
+    사모펀드 거래와 경영권 매각, 피투자회사·매각 대상 업종과 위 업종의 업황, 법안 논의
 
 ## 고르지 않을 기사
 - 관심 목록과 무관한 기업의 단순 실적 발표, 신제품, 마케팅
@@ -39,6 +53,7 @@ RECOMMEND_SYSTEM_PROMPT = f"""당신은 유암코의 뉴스 클리핑 담당자�
 - 주가 시황, 공모주 청약 일정, 일반 금융상품 출시
 - 소규모 VC 투자와 스타트업 소식 (관심 목록 회사는 예외)
 - 이름만 같은 다른 회사의 기사 (관심 목록의 [주의] 참고)"""
+
 
 CLASSIFY_SYSTEM_PROMPT = f"""당신은 유암코의 뉴스 클리핑 목차를 만드는 분석가입니다.
 
@@ -59,8 +74,21 @@ Tier 4: 인사, 시장 코멘터리, 소형 거래, 유암코 업무와 거리�
 같은 Tier 안에서는 유암코 업무와 가까운 것, 거래 규모가 큰 것, 파급력이 큰 것을 앞에 둡니다.
 한 기사는 한 곳에만 배치합니다."""
 
-CLASSIFY_RULES = f"""## 분류 체계 ([대괄호]가 답할 코드)
-{taxonomy.outline()}
+
+def classify_rules(toc: taxonomy.Toc | None = None) -> str:
+    """The table of contents with codes, and the rules for choosing one."""
+    toc = toc or taxonomy.current()
+    codes = set(toc.codes)
+    extra = ""
+    if codes & {"ind_steel", "ind_chem"}:
+        extra += ("\n- 석유화학·철강은 정부 주도 재편·설비 감축이면 industry_cr, "
+                  "시황·가격·수요면 업종 코드")
+    if "ind_construction" in codes:
+        extra += "\n- 건설 기사라도 PF 부실, 건설사 법정관리, 책임준공이면 pf"
+    if "ind_shipbuilding" in codes:
+        extra += "\n- 조선 업황이라도 매각 추진 회사의 업종이면 sale_market"
+    return f"""## 분류 체계 ([대괄호]가 답할 코드)
+{toc.outline()}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 판단 순서: 위에서부터 처음 맞는 규칙 하나를 적용
@@ -94,8 +122,8 @@ CLASSIFY_RULES = f"""## 분류 체계 ([대괄호]가 답할 코드)
    - SPA 체결, 잔금 납입, 거래 종결, 인수금융·리파이낸싱 → closing
    - CB·EB·RCPS·제3자배정 유상증자 → mezz
    - 블록딜, 구주매출, IPO를 통한 회수 → exit
-9. 관심 목록 회사들의 업종 업황·가격·수요 기사(회사 이름이 없어도) → 맞는 ind_* 업종,
-   피투자회사와 관련 있지만 맞는 업종이 없으면 ind_etc
+9. 분류 체계에 있는 업종(ind_로 시작하는 코드)의 업황·가격·수요 기사(회사 이름이 없어도) → 그 업종 코드,
+   관심 목록 회사의 업종인데 따로 코드가 없으면 ind_etc
 10. 어디에도 맞지 않는 금융·자본시장 기사 → market_etc
 
 ## 자주 틀리는 경우
@@ -104,7 +132,8 @@ CLASSIFY_RULES = f"""## 분류 체계 ([대괄호]가 답할 코드)
 - NPL 시장의 거래(매각 입찰, 낙찰가율)는 npl, NPL 투자사의 회사 이야기는 npl_peers
 - 기촉법 연장안 통과처럼 제도가 핵심이면 law_cr, 특정 기업의 워크아웃 개시는 insolvency
 - 업종 기사에 인수가 섞이면: 매각 추진 회사의 업종이면 sale_market, 그 밖이면 거래 성격에 따라 8번
-- 출처 섹션이 Industry여도 본문이 회생이나 매각 이야기면 7번이나 8번"""
+- 출처 섹션이 Industry여도 본문이 회생이나 매각 이야기면 7번이나 8번{extra}"""
+
 
 CLASSIFY_OUTPUT_SPEC = """각 기사에 분류 코드(c)와 중요도(t: 1~4, 1이 가장 중요)를 매겨 주세요.
 분류 코드는 분류 체계에 [대괄호]로 적힌 코드 중 하나입니다.
@@ -112,6 +141,7 @@ CLASSIFY_OUTPUT_SPEC = """각 기사에 분류 코드(c)와 중요도(t: 1~4, 1�
 해당하는 기사가 없는 분류는 비워 두면 됩니다. 억지로 채우지 마세요.
 
 JSON으로만 답하세요: {"items":[{"n":기사번호,"c":"분류코드","t":중요도}]}"""
+
 
 CLASSIFY_STRICT_NOTES = """## 재분류 요청: 이전 분류가 만족스럽지 않아 다시 분류합니다.
 1. 기사를 처음부터 다시 읽고, 키워드가 아니라 기사의 핵심 맥락으로 분류하세요.

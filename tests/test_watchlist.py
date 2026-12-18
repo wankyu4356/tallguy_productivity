@@ -207,7 +207,7 @@ class _Stub:
 def stub(monkeypatch, tmp_path):
     monkeypatch.setattr(lc, "_UNSUPPORTED", {})
     monkeypatch.setattr(lc.settings, "ANTHROPIC_API_KEY", "test")
-    monkeypatch.setattr(lc, "_learned", lambda kind: "")
+    monkeypatch.setattr(lc, "_learned", lambda kind, toc=None: "")
     monkeypatch.setattr(eval_store, "eval_dir", lambda: tmp_path)
     llm_usage.start_run(0)
 

@@ -70,18 +70,27 @@
 
             <div id="wait-mount" style="margin-bottom: 18px;"></div>
 
+            {% macro reach(name) -%}
+                {%- set g = (crawl_groups or {}).get(name) -%}
+                {%- if not g -%}대기 중
+                {%- elif g.whole -%}전체
+                {%- elif not g.lists -%}설정에서 뺐어요
+                {%- else -%}{{ g.lists }}개 분야{% if g.excluded | length <= 2 %} · {{ g.excluded | join(', ') }} 제외{% endif %}
+                {%- endif -%}
+            {%- endmacro %}
             <div class="crawl-pipeline" id="crawl-pipeline">
-                {% for sid, icon, title, desc in [
-                    ('browser', 'window', '브라우저 준비', 'Edge 브라우저 시작'),
-                    ('login', 'key', '더벨 로그인', '브라우저에서 로그인 대기 중'),
-                    ('deal', 'case', 'Deal 섹션', '대기 중'),
-                    ('finance', 'bars', 'Finance 섹션', '대기 중'),
-                    ('invest', 'trend', 'Invest 섹션', '대기 중'),
-                    ('industry', 'factory', 'Industry 섹션', '문화콘텐츠를 뺀 %d개 분야' % (industry_sections | default(8))),
-                    ('detail', 'doc', '상세정보 보완', '날짜/요약 추출'),
+                {% for sid, icon, title, desc, group in [
+                    ('browser', 'window', '브라우저 준비', 'Edge 브라우저 시작', ''),
+                    ('login', 'key', '더벨 로그인', '브라우저에서 로그인 대기 중', ''),
+                    ('deal', 'case', 'Deal 섹션', reach('Deal'), 'Deal'),
+                    ('finance', 'bars', 'Finance 섹션', reach('Finance'), 'Finance'),
+                    ('invest', 'trend', 'Invest 섹션', reach('Invest'), 'Invest'),
+                    ('industry', 'factory', 'Industry 섹션', reach('Industry'), 'Industry'),
+                    ('detail', 'doc', '상세정보 보완', '날짜/요약 추출', ''),
                 ] %}
+                {% set g = (crawl_groups or {}).get(group) if group else none %}
                 {% if not loop.first %}<div class="crawl-stage-connector" aria-hidden="true"></div>{% endif %}
-                <div class="crawl-stage" id="stage-{{ sid }}" data-stage="{{ sid }}">
+                <div class="crawl-stage{{ ' skipped' if g and not g.lists }}" id="stage-{{ sid }}" data-stage="{{ sid }}"{% if group %} data-group="{{ group }}"{% endif %}>
                     <div class="crawl-stage-icon"><span data-pxi="{{ icon }}"></span></div>
                     <div class="crawl-stage-body">
                         <div class="crawl-stage-title">{{ title }}</div>
@@ -264,8 +273,26 @@ async function startCrawl() {
 function connectCrawlSSE(sessionId) {
     const evtSource = new EventSource(`/api/progress/${sessionId}`);
     let currentActiveStage = 'stage-browser';
-    const industry = { done: 0, count: 0 };
-    const AREAS = {{ industry_sections | default(8) }};
+    const GROUPS = {{ (crawl_groups or {}) | tojson }};
+    const tally = {};
+    const groupOf = (label) => label.split(' - ')[0].trim();
+    const stageOf = (group) => 'stage-' + group.toLowerCase();
+    const tallyOf = (group) => tally[group] || (tally[group] = {
+        done: 0, count: 0, failed: 0, lists: Math.max(1, GROUPS[group].lists || 1) });
+    // Starts the stage on its first list; later lists only update the text,
+    // so the stage's timer covers the whole group.
+    function stageProgress(group, text) {
+        const el = document.getElementById(stageOf(group));
+        if (el && el.classList.contains('active')) el.querySelector('.crawl-stage-desc').textContent = text;
+        else setStage(stageOf(group), 'active', text);
+    }
+    // One list finished (or failed): the stage closes after its last list.
+    function stageStep(group, single) {
+        const t = tally[group];
+        const text = single || `${t.done}/${t.lists} 분야 · ${t.count}개 수집${t.failed ? ` · ${t.failed}곳 실패` : ''}`;
+        if (t.done >= t.lists) setStage(stageOf(group), t.failed ? 'error' : 'done', text);
+        else stageProgress(group, text);
+    }
 
     evtSource.onmessage = function(event) {
         const msg = event.data;
@@ -280,56 +307,44 @@ function connectCrawlSSE(sessionId) {
         if (msg.includes('로그인 성공')) {
             setStage('stage-login', 'done', '로그인 완료');
         }
-        if (msg.includes('카테고리 수집 시작: Deal')) {
-            setStage('stage-deal', 'active', '수집 중...');
-            currentActiveStage = 'stage-deal';
+        // A thebell group is read as one list or as several areas (chosen on the
+        // settings page); its stage keeps a running total either way.
+        let m = msg.match(/^카테고리 수집 시작: (.+)$/);
+        if (m && GROUPS[groupOf(m[1])]) {
+            const group = groupOf(m[1]);
+            const t = tallyOf(group);
+            const area = m[1].includes(' - ') ? m[1].split(' - ')[1].trim() : '';
+            stageProgress(group, t.lists > 1
+                ? `${area ? area + ' ' : ''}수집 중... (${t.done}/${t.lists} 분야 · ${t.count}개)`
+                : '수집 중...');
+            currentActiveStage = stageOf(group);
         }
-        if (msg.includes('Deal:') && msg.includes('수집 완료')) {
-            setStage('stage-deal', 'done', msg.split('Deal:')[1]?.trim() || '완료');
+        m = msg.match(/^(.+?): (\d+)개 수집 완료/);
+        if (m && GROUPS[groupOf(m[1])]) {
+            const group = groupOf(m[1]);
+            const t = tallyOf(group);
+            t.done += 1;
+            t.count += Number(m[2]);
+            stageStep(group, t.lists > 1 ? '' : msg.slice(m[1].length + 1).trim());
         }
-        if (msg.includes('카테고리 수집 시작: Finance')) {
-            setStage('stage-finance', 'active', '수집 중...');
-            currentActiveStage = 'stage-finance';
-        }
-        if (msg.includes('Finance:') && msg.includes('수집 완료')) {
-            setStage('stage-finance', 'done', msg.split('Finance:')[1]?.trim() || '완료');
-        }
-        if (msg.includes('카테고리 수집 시작: Invest')) {
-            setStage('stage-invest', 'active', '수집 중...');
-            currentActiveStage = 'stage-invest';
-        }
-        if (msg.includes('Invest:') && msg.includes('수집 완료')) {
-            setStage('stage-invest', 'done', msg.split('Invest:')[1]?.trim() || '완료');
-        }
-        // Industry is read as eight sub-sections; the stage shows the running total.
-        if (msg.includes('카테고리 수집 시작: Industry')) {
-            const area = (msg.split('Industry - ')[1] || '').trim();
-            setStage('stage-industry', 'active',
-                     `${area ? area + ' ' : ''}수집 중... (${industry.done}/${AREAS} 분야 · ${industry.count}개)`);
-            currentActiveStage = 'stage-industry';
-        }
-        if (msg.includes('Industry') && msg.includes('수집 완료')) {
-            const m = msg.match(/Industry[^:]*:\s*(\d+)개/);
-            industry.done += 1;
-            industry.count += m ? Number(m[1]) : 0;
-            setStage('stage-industry', industry.done >= AREAS ? 'done' : 'active',
-                     `${industry.done}/${AREAS} 분야 · ${industry.count}개 수집`);
+        m = msg.match(/^⚠ '(.+?)' (섹션 이동 실패|크롤링 오류)/);
+        if (m && GROUPS[groupOf(m[1])]) {
+            const group = groupOf(m[1]);
+            const t = tallyOf(group);
+            t.done += 1;
+            t.failed += 1;
+            stageStep(group, t.lists > 1 ? '' : '실패');
         }
         if (msg.includes('상세정보 보완 중')) {
-            if (currentActiveStage === 'stage-industry') setStage('stage-industry', 'done', '완료');
+            const open = currentActiveStage && document.getElementById(currentActiveStage);
+            if (open && currentActiveStage !== 'stage-detail' && open.classList.contains('active')) {
+                setStage(currentActiveStage, 'done', '완료');
+            }
             setStage('stage-detail', 'active', msg);
             currentActiveStage = 'stage-detail';
         }
         if (msg.includes('상세정보 보완:')) {
             setStage('stage-detail', 'done', msg);
-        }
-
-        // Section failures
-        if (msg.includes('⚠') && msg.includes('섹션 이동 실패')) {
-            if (msg.includes('Deal')) setStage('stage-deal', 'error', '실패');
-            if (msg.includes('Finance')) setStage('stage-finance', 'error', '실패');
-            if (msg.includes('Invest')) setStage('stage-invest', 'error', '실패');
-            if (msg.includes('Industry')) setStage('stage-industry', 'error', '실패');
         }
 
         // Update article counts in active stages

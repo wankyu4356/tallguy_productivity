@@ -28,7 +28,7 @@ from app.models.schemas import ArticleInfo
 from app.services.browser import (
     SeleniumContext, grant_thebell_permissions, permission_requests,
 )
-from app.services.sections import SECTION_CODES  # which sections a run reads
+from app.services import sections  # which thebell lists a run reads
 from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -1933,13 +1933,17 @@ async def crawl_all_categories(
     date_to: datetime,
     on_progress: callable | None = None,
     report: dict | None = None,
+    plan: list[tuple[str, str]] | None = None,
 ) -> list[ArticleInfo]:
     """Crawl all target categories by navigating directly to section URLs.
 
-    `report`, when given, receives {"sections": [{label, code, count, error,
+    `plan` is the (label, code) lists to read, by default the ones chosen on
+    the settings page (app/services/sections.py). `report`, when given, receives {"sections": [{label, code, count, error,
     truncated}], "failed": [labels], "truncated": [labels], "crashed": bool} so
     an unattended run can tell "no news" from "a section did not load".
     """
+
+    section_codes = list(plan) if plan is not None else sections.plan()
 
     def _crawl_sync():
         stage = "[크롤링:전체]"
@@ -1956,10 +1960,10 @@ async def crawl_all_categories(
         logger.info(
             f"{stage} ===== 크롤링 시작 ===== | "
             f"date_range={date_from.strftime('%Y-%m-%d %H:%M')}~{date_to.strftime('%Y-%m-%d %H:%M')} | "
-            f"sections={len(SECTION_CODES)}개"
+            f"sections={len(section_codes)}개"
         )
 
-        for label, code in SECTION_CODES:
+        for label, code in section_codes:
             t_section = time.time()
             if on_progress:
                 on_progress(f"카테고리 수집 시작: {label}")
@@ -2050,7 +2054,7 @@ async def crawl_all_categories(
             f"{stage} ===== 크롤링 완료 요약 =====",
             f"  총 소요시간: {total_elapsed:.1f}s",
             f"  날짜 범위: {date_from.strftime('%Y-%m-%d %H:%M')} ~ {date_to.strftime('%Y-%m-%d %H:%M')}",
-            f"  섹션: 성공={len(success_sections)}/{len(SECTION_CODES)} | 실패={len(failed_sections)}/{len(SECTION_CODES)}",
+            f"  섹션: 성공={len(success_sections)}/{len(section_codes)} | 실패={len(failed_sections)}/{len(section_codes)}",
             f"  총 기사: {len(all_articles)}개 (필터 전: {total_articles}개)",
         ]
         for label, code, count, elapsed_s, err in section_results:
@@ -2071,7 +2075,7 @@ async def crawl_all_categories(
                 truncated=truncated_sections, crashed=False)
 
         if on_progress:
-            success_msg = f"크롤링 요약: {len(success_sections)}/{len(SECTION_CODES)} 섹션 성공, 총 {len(all_articles)}개 기사 ({total_elapsed:.0f}초)"
+            success_msg = f"크롤링 요약: {len(success_sections)}/{len(section_codes)} 섹션 성공, 총 {len(all_articles)}개 기사 ({total_elapsed:.0f}초)"
             on_progress(success_msg)
             if failed_sections:
                 fail_names = ", ".join(r[0] for r in failed_sections)
@@ -2086,10 +2090,10 @@ async def crawl_all_categories(
             f"[크롤링:전체] 치명적 오류 | type={type(e).__name__} | "
             f"message={str(e)[:300]} | "
             f"date_range={date_from.strftime('%Y-%m-%d')}~{date_to.strftime('%Y-%m-%d')} | "
-            f"categories={len(SECTION_CODES)}개",
+            f"categories={len(section_codes)}개",
             exc_info=True,
         )
         if report is not None:
-            report.update(sections=[], failed=[l for l, _ in SECTION_CODES],
+            report.update(sections=[], failed=[l for l, _ in section_codes],
                           truncated=[], crashed=True, error=f"{type(e).__name__}: {str(e)[:200]}")
         return []

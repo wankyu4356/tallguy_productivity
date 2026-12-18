@@ -12,8 +12,12 @@ from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-# Table-of-contents path (as confirmed in the review page) → classification code.
-PLACEMENT_TO_CODE = taxonomy.placement_to_code()
+
+def placement_to_code(toc: taxonomy.Toc | None = None) -> dict[str, str]:
+    """Table-of-contents path (as confirmed in the review page) → code, under
+    today's table. A heading that is no longer there (an industry switched
+    off on the settings page) maps to nothing, so its edits are skipped."""
+    return (toc or taxonomy.current()).placement_to_code()
 
 
 def _current(rec: dict) -> bool:
@@ -42,11 +46,16 @@ def _pairs(model_stage: str, label_stage: str, key: str):
                 break
 
 
-def classification_corrections(limit: int | None = None) -> list[tuple[str, str, str]]:
-    """[(title, model_code, human_code)] — most recent first, one per title."""
+def classification_corrections(limit: int | None = None, toc: taxonomy.Toc | None = None
+                               ) -> list[tuple[str, str, str]]:
+    """[(title, model_code, human_code)] — most recent first, one per title,
+    only where both codes exist in the table of contents in use."""
     limit = settings.LEARN_FROM_EDITS if limit is None else limit
     if limit <= 0:
         return []
+    toc = toc or taxonomy.current()
+    paths = toc.placement_to_code()
+    known = set(toc.codes)
     out: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     try:
@@ -54,10 +63,10 @@ def classification_corrections(limit: int | None = None) -> list[tuple[str, str,
             titles = {a["id"]: a["title"] for a in rec.get("articles", [])}
             proposed = rec.get("placement", {})
             for aid, path in label["placement"].items():
-                human = PLACEMENT_TO_CODE.get(path)
+                human = paths.get(path)
                 model = proposed.get(aid)
                 title = titles.get(aid)
-                if not human or model not in taxonomy.CODES or not title or human == model or title in seen:
+                if not human or model not in known or not title or human == model or title in seen:
                     continue
                 seen.add(title)
                 out.append((title, model, human))
@@ -94,8 +103,8 @@ def selection_corrections(limit: int | None = None) -> tuple[list[str], list[str
     return added, removed
 
 
-def classify_examples_block() -> str:
-    rows = classification_corrections()
+def classify_examples_block(toc: taxonomy.Toc | None = None) -> str:
+    rows = classification_corrections(toc=toc)
     if not rows:
         return ""
     lines = "\n".join(f'- "{t}" → {human} (AI는 {model}로 분류했음)' for t, model, human in rows)

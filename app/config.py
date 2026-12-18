@@ -119,6 +119,14 @@ class Settings(BaseSettings):
     # Where finished clippings are copied (e.g. a shared drive). Empty = archive only.
     DELIVERY_DIR: str = ""
 
+    # Chosen on the setup page with checkboxes; both are comma-separated codes.
+    # Industries with their own heading under "피투자회사 업종 동향" (catalog in
+    # app/services/taxonomy.py). Empty = the defaults; "none" = none.
+    TOC_INDUSTRIES: str = ""
+    # thebell list areas a run reads (catalog in app/services/sections.py).
+    # Empty = the defaults: everything except Industry - 문화콘텐츠.
+    CRAWL_SECTIONS: str = ""
+
     # Notifications. Either or both; a run with neither still writes its report.
     NOTIFY_WEBHOOK_URL: str = ""        # Teams / Slack incoming webhook
     SMTP_HOST: str = ""

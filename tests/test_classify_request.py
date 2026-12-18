@@ -75,7 +75,7 @@ async def test_compact_reply_lands_in_the_right_sections(monkeypatch):
     # Reading order follows the table of contents: 2 (피투자회사) → 5 (M&A) → 6 (운용사).
     assert result.article_order == ["a3", "a1", "a2"]
     # Every heading is there even when empty: six categories, fixed order.
-    assert [c.name for c in result.categories] == [c.name for c in taxonomy.TAXONOMY]
+    assert [c.name for c in result.categories] == [c.name for c in taxonomy.current().categories]
 
 
 async def test_stable_prefix_is_cached_and_the_rules_are_not_resent_per_article(monkeypatch):
@@ -83,11 +83,33 @@ async def test_stable_prefix_is_cached_and_the_rules_are_not_resent_per_article(
     await lc.classify_articles(_arts(3))
     kw = stub.calls[0]
     assert kw["system"][0]["cache_control"] == {"type": "ephemeral"}
-    assert lc.CLASSIFY_RULES in kw["system"][0]["text"]
+    rules = lc.classify_rules()
+    assert rules in kw["system"][0]["text"]
     blocks = kw["messages"][0]["content"]
     assert blocks[0]["cache_control"] == {"type": "ephemeral"} and "[1] 제목" in blocks[0]["text"]
     assert "cache_control" not in blocks[1]
-    assert lc.CLASSIFY_RULES not in blocks[0]["text"] + blocks[1]["text"]
+    assert rules not in blocks[0]["text"] + blocks[1]["text"]
+
+
+async def test_the_contents_follow_the_industry_setting(monkeypatch):
+    """Headings, schema and prompt all come from the industries chosen on the
+    settings page; a code for an industry that is switched off is not taken."""
+    stub = _install(monkeypatch, {"items": [{"n": 1, "c": "ind_bio", "t": 3},
+                                            {"n": 2, "c": "ind_semi", "t": 3},
+                                            {"n": 3, "c": "exit", "t": 2}]})
+    monkeypatch.setattr(lc.settings, "TOC_INDUSTRIES", "ind_bio")
+    result = await lc.classify_articles(_arts(3))
+    kw = stub.calls[0]
+    enum = kw["output_config"]["format"]["schema"]["properties"]["items"]["items"]["properties"]["c"]["enum"]
+    assert "ind_bio" in enum and "ind_semi" not in enum
+    assert "[ind_bio]" in kw["system"][0]["text"] and "[ind_semi]" not in kw["system"][0]["text"]
+    where = _where(result)
+    assert where["a1"] == "피투자회사 동향 > 피투자회사 업종 동향 > 바이오·제약"
+    assert where["a3"] == EXIT
+    # A code outside today's contents is asked about again, then parked.
+    assert where["a2"] == PARKED and result.unclassified_count == 1
+    industry = result.categories[1].subcategories[2]
+    assert [i.name for i in industry.sub_items] == ["바이오·제약", "기타 업종"]
 
 
 async def test_effort_follows_the_setting_and_rises_for_a_requested_redo(monkeypatch):

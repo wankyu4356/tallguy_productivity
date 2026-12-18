@@ -48,12 +48,6 @@ _TOPIC_CODES = {
 }
 _CATEGORY_DEFAULT = {"1": "sale_market", "2": "portfolio_other", "3": "distress",
                      "4": "law_cr", "5": "market_etc", "6": "partners"}
-_INDUSTRY_WORDS = (("조선기자재", "ind_shipequip"), ("항공", "ind_aero"),
-                   ("2차전지", "ind_battery"), ("배터리", "ind_battery"), ("태양광", "ind_battery"),
-                   ("ESS", "ind_battery"), ("반도체", "ind_semi"), ("디스플레이", "ind_display"),
-                   ("제지", "ind_paper"), ("포장", "ind_paper"), ("화장품", "ind_consumer"),
-                   ("식품", "ind_consumer"), ("자동차", "ind_auto"), ("기계", "ind_auto"),
-                   ("환경", "ind_env"), ("폐기물", "ind_env"))
 # Topics whose search terms are company names (they go into the company lists).
 _NAME_CODES = {"uamco", "sale_portfolio", "buyout", "portfolio_other", "partners", "npl_peers"}
 # Topics whose search terms are shown to the model as hints for that heading.
@@ -191,7 +185,8 @@ def _topic_code(no: str, title: str) -> str:
     t = title.replace(" ", "")
     if cat == "2":
         if t.startswith("업종"):
-            return next((code for word, code in _INDUSTRY_WORDS if word in t), "ind_etc")
+            from app.services import taxonomy
+            return taxonomy.industry_for_topic(t[2:])
         return "buyout" if "buy-out" in t.lower() or "바이아웃" in t else "portfolio_other"
     if no in _TOPIC_CODES:
         return _TOPIC_CODES[no]
@@ -484,12 +479,18 @@ def _company_line(c: dict) -> str:
     return line + (f" [주의: {'; '.join(notes)}]" if notes else "")
 
 
-def prompt_block() -> str:
-    """The watchlist as a prompt section ("" never: an empty list says so)."""
+def prompt_block(toc=None) -> str:
+    """The watchlist as a prompt section ("" never: an empty list says so).
+
+    Search-word hints are shown only for headings the table of contents `toc`
+    (default: the current one) has; an industry switched off on the settings
+    page loses its hints with its heading.
+    """
     data = load()
     if not data:
         return _EMPTY_BLOCK
     from app.services import taxonomy
+    toc = toc or taxonomy.current()
 
     dates = ", ".join(f"{k} {v}" for k, v in data.get("changed_on", {}).items() if v)
     lines = ["", "", f"## 유암코 관심 목록 (팀 검색식 엑셀{' · ' + dates if dates else ''})",
@@ -511,10 +512,14 @@ def prompt_block() -> str:
                     s += f"['{', '.join(p['must'])}' 맥락일 때만]"
                 shown.append(s)
             lines.append(f"{label} [{key}]: {', '.join(shown)}")
-    hints = data.get("hints") or {}
+    hints: dict[str, list] = {}
+    for code, groups in (data.get("hints") or {}).items():
+        code = taxonomy.LEGACY_CODES.get(code, code)
+        if code in toc.codes:
+            hints.setdefault(code, []).extend(groups)
     if hints:
         lines.append("팀 검색식의 분류별 검색어 (+는 함께 나와야 하는 말):")
-        for code in sorted(hints, key=taxonomy.rank):
+        for code in sorted(hints, key=toc.rank):
             groups = []
             for h in hints[code]:
                 s = "·".join(h["terms"])

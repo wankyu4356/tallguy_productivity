@@ -62,8 +62,9 @@ async def eval_classify(limit: int) -> None:
         return
     print(f"{'저장 시각':<20}{'기사':>5} | {'기존 일치':>9} | {'이번 일치':>9}")
     base_hit = now_hit = total = 0
+    paths = learned.placement_to_code()
     for rec, label in pairs:
-        truth = {aid: learned.PLACEMENT_TO_CODE.get(path)
+        truth = {aid: paths.get(path)
                  for aid, path in label["placement"].items()}
         truth = {k: v for k, v in truth.items() if v}
         arts = [ArticleWithContent(

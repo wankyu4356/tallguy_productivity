@@ -178,9 +178,10 @@ async def _crawl_task(session_id: str):
         logger.info(f"{task_stage} 로그인 성공 | elapsed={login_elapsed:.1f}s")
 
         # Step 3: Crawl — count sections as they start so the bar advances.
-        from app.services.crawler import SECTION_CODES
+        from app.services import sections
+        crawl_plan = sections.plan()
         _set_progress(session, "crawl", "기사 목록 수집 중", current=0,
-                      total=len(SECTION_CODES))
+                      total=len(crawl_plan))
 
         def on_progress(msg: str):
             session.progress_messages.append(msg)
@@ -194,7 +195,7 @@ async def _crawl_task(session_id: str):
 
         t_crawl = _time.time()
         articles = await crawl_all_categories(
-            ctx, session.date_from, session.date_to, on_progress
+            ctx, session.date_from, session.date_to, on_progress, plan=crawl_plan
         )
         crawl_elapsed = _time.time() - t_crawl
 

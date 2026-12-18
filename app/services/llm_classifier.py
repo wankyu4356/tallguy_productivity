@@ -20,8 +20,8 @@ logger = get_logger(__name__)
 
 # The prompt texts live in app/services/prompts.py.
 from app.services.prompts import (  # noqa: E402  (re-exported for callers/tests)
-    CLASSIFICATION_TAXONOMY, CLASSIFY_OUTPUT_SPEC, CLASSIFY_RULES, CLASSIFY_STRICT_NOTES,
-    CLASSIFY_SYSTEM_PROMPT, RECOMMEND_SYSTEM_PROMPT,
+    CLASSIFY_OUTPUT_SPEC, CLASSIFY_STRICT_NOTES, CLASSIFY_SYSTEM_PROMPT,
+    classification_taxonomy, classify_rules, recommend_system_prompt,
 )
 
 
@@ -41,22 +41,22 @@ RECOMMEND_RETRY_WAIT = 2.0     # seconds before failed batches get their second 
 _UNSUPPORTED: dict[str, set[str]] = {}
 
 
-def _learned(kind: str) -> str:
+def _learned(kind: str, toc: taxonomy.Toc | None = None) -> str:
     """Recent human corrections as prompt examples ("" when there are none)."""
     try:
         from app.services import learned
         return (learned.recommend_examples_block() if kind == "recommend"
-                else learned.classify_examples_block())
+                else learned.classify_examples_block(toc))
     except Exception as e:
         logger.debug(f"수정 사례 불러오기 실패: {e}")
         return ""
 
 
-def _watchlist() -> str:
+def _watchlist(toc: taxonomy.Toc | None = None) -> str:
     """The team's company watchlist as a prompt section (says so when empty)."""
     try:
         from app.services import watchlist
-        return watchlist.prompt_block()
+        return watchlist.prompt_block(toc)
     except Exception as e:      # advisory: a damaged file must not stop a run
         logger.warning(f"관심 목록 불러오기 실패: {e}")
         return ""
@@ -227,7 +227,8 @@ async def recommend_articles(
     batches = [numbered_all[i:i + size] for i in range(0, len(numbered_all), size)]
     total_batches = len(batches)
     started = time.monotonic()
-    system = _cached_system(RECOMMEND_SYSTEM_PROMPT + _watchlist() + _learned("recommend"))
+    toc = taxonomy.current()
+    system = _cached_system(recommend_system_prompt(toc) + _watchlist(toc) + _learned("recommend"))
     base = lambda nb: dict(   # noqa: E731
         model=model, max_tokens=2048, system=system,
         messages=[{"role": "user", "content": _recommend_prompt(nb, len(articles), max_count)}])
@@ -320,6 +321,7 @@ async def recommend_articles(
     )
     _save_eval("recommend", {
         "model": model, "max_count": max_count, "taxonomy": taxonomy.VERSION,
+        "industries": [i.code for i in toc.industries],
         "articles": [{"id": a.id, "title": a.title, "section": a.subcategory,
                       "summary": a.summary} for a in articles],
         "picked": sorted(chosen_set), "scores": {k: v[0] for k, v in scores.items()},
@@ -343,22 +345,26 @@ def _save_eval(stage: str, payload: dict) -> None:
 #   user[0] = the articles            (identical across retries)    [cached]
 #   user[1] = mode notes + output spec (differs for a re-classification)
 # The reply is one small object per article: number, taxonomy code, tier.
-# The headings themselves live in app/services/taxonomy.py.
-_CODES = taxonomy.CODES
-_CLASSIFY_SCHEMA = {
-    "type": "object",
-    "properties": {"items": {"type": "array", "items": {
+# The headings themselves live in app/services/taxonomy.py; which industries
+# have one is a setting, so the schema is built from the table a run uses.
+def _classify_schema(toc: taxonomy.Toc) -> dict:
+    return {
         "type": "object",
-        "properties": {"n": {"type": "integer"}, "c": {"type": "string", "enum": list(_CODES)},
-                       "t": {"type": "integer"}},
-        "required": ["n", "c", "t"], "additionalProperties": False}}},
-    "required": ["items"], "additionalProperties": False,
-}
+        "properties": {"items": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"n": {"type": "integer"},
+                           "c": {"type": "string", "enum": list(toc.codes)},
+                           "t": {"type": "integer"}},
+            "required": ["n", "c", "t"], "additionalProperties": False}}},
+        "required": ["items"], "additionalProperties": False,
+    }
+
+
 _OUTPUT_SPEC = CLASSIFY_OUTPUT_SPEC
 _STRICT_NOTES = CLASSIFY_STRICT_NOTES
 
 
-def _build_tree(items: list, id_by_n: dict[int, str]
+def _build_tree(items: list, id_by_n: dict[int, str], toc: taxonomy.Toc
                 ) -> tuple[ClassifiedOutput, dict[str, int], dict[str, str]]:
     """Pour the compact reply into the table of contents.
 
@@ -366,8 +372,8 @@ def _build_tree(items: list, id_by_n: dict[int, str]
     articles the reply placed. Within a heading the more important come first
     (the model's own order breaks ties); article_order follows the contents.
     """
-    tree = taxonomy.empty_tree()
-    slot = taxonomy.slots(tree)
+    tree = toc.empty_tree()
+    slot = toc.slots(tree)
     tiers: dict[str, int] = {}
     codes: dict[str, str] = {}
     for it in items:
@@ -384,21 +390,20 @@ def _build_tree(items: list, id_by_n: dict[int, str]
         slot[code].append(aid)
     for ids in slot.values():
         ids.sort(key=lambda aid: tiers[aid])
-    order = [aid for code in _CODES for aid in slot[code]]
-    return ClassifiedOutput(categories=tree, article_order=order), tiers, codes
+    return ClassifiedOutput(categories=tree, article_order=toc.order(slot)), tiers, codes
 
 
-def _park(result: ClassifiedOutput, ids: list[str]) -> None:
+def _park(result: ClassifiedOutput, ids: list[str], toc: taxonomy.Toc) -> None:
     """File articles nobody placed under the fallback heading, at its end."""
     if not ids:
         return
-    slot = taxonomy.slots(result.categories)
+    slot = toc.slots(result.categories)
     slot[taxonomy.FALLBACK_CODE].extend(ids)
-    result.article_order = [aid for code in _CODES for aid in slot[code]]
+    result.article_order = toc.order(slot)
 
 
 async def _classify_missing(client, model: str, system, missing: list, limit: int,
-                            effort: str | None) -> list:
+                            effort: str | None, schema: dict) -> list:
     """One follow-up call for the articles a classification reply skipped."""
     text = "\n---\n".join(
         f"[{n}] 제목: {a.info.title}\n출처 섹션(참고용): {a.info.subcategory}\n본문:\n{a.content[:limit]}"
@@ -407,7 +412,7 @@ async def _classify_missing(client, model: str, system, missing: list, limit: in
         response = await _call_llm(
             client, "classify-missing", model=model, system=system,
             messages=[{"role": "user", "content": "기사들:\n" + text + "\n\n" + _OUTPUT_SPEC}],
-            max_tokens=4096, effort=effort, schema=_CLASSIFY_SCHEMA)
+            max_tokens=4096, effort=effort, schema=schema)
         raw = _extract_json(_text_of(response))
         items = json.loads(raw).get("items") if raw else None
         wanted = {n for n, _ in missing}
@@ -435,9 +440,10 @@ async def classify_articles(
     """
     if not articles:
         return ClassifiedOutput()
+    toc = taxonomy.current()        # one table for the whole call
     if not settings.ANTHROPIC_API_KEY:
         logger.error("ANTHROPIC_API_KEY가 설정되지 않았습니다! .env 파일을 확인하세요.")
-        return _fallback_classification(articles, reason="API 키 미설정")
+        return _fallback_classification(articles, reason="API 키 미설정", toc=toc)
 
     client = _get_async_client()
     model = settings.CLAUDE_MODEL
@@ -455,8 +461,9 @@ async def classify_articles(
             tail += f"\n이전 분류에서 확인할 점:\n{previous_issues}\n"
     tail += "\n" + _OUTPUT_SPEC
 
-    system = _cached_system(CLASSIFY_SYSTEM_PROMPT + "\n\n" + CLASSIFY_RULES
-                            + _watchlist() + _learned("classify"))
+    system = _cached_system(CLASSIFY_SYSTEM_PROMPT + "\n\n" + classify_rules(toc)
+                            + _watchlist(toc) + _learned("classify", toc))
+    schema = _classify_schema(toc)
     messages = [{"role": "user", "content": [
         {"type": "text", "text": "기사들:\n" + articles_text, "cache_control": {"type": "ephemeral"}},
         {"type": "text", "text": tail},
@@ -474,7 +481,7 @@ async def classify_articles(
             response = await _call_llm(
                 client, "classify-strict" if strict else "classify", model=model,
                 system=system, messages=messages, max_tokens=16384,
-                effort=effort, schema=_CLASSIFY_SCHEMA)
+                effort=effort, schema=schema)
             text = _text_of(response)
             stop_reason = getattr(response, "stop_reason", None)
             logger.info(f"LLM classification response: {len(text)} chars, "
@@ -494,7 +501,7 @@ async def classify_articles(
                 last_error = "no 'items' list in response"
                 continue
 
-            result, tiers, codes = _build_tree(items, id_by_n)
+            result, tiers, codes = _build_tree(items, id_by_n, toc)
             if not codes:
                 last_error = "0 articles classified from response"
                 logger.error(f"Classification returned 0 articles! (first 500): {text[:500]}")
@@ -505,25 +512,27 @@ async def classify_articles(
                 # hundred tokens, instead of parking them under the fallback
                 # heading or paying for the whole list a second time.
                 missing = [(n, a) for n, a in numbered if a.info.id not in codes]
-                extra = await _classify_missing(client, model, system, missing, limit, effort)
+                extra = await _classify_missing(client, model, system, missing, limit,
+                                                effort, schema)
                 if extra:
                     items = items + extra
-                    result, tiers, codes = _build_tree(items, id_by_n)
+                    result, tiers, codes = _build_tree(items, id_by_n, toc)
 
             unplaced = [a.info.id for a in articles if a.info.id not in codes]
-            _park(result, unplaced)
+            _park(result, unplaced, toc)
             result.unclassified_count = len(unplaced)
             result.is_fallback = False
             if unplaced:
                 logger.warning(f"Classification: {len(unplaced)}건이 응답에서 빠져 "
-                               f"'{taxonomy.path_of(taxonomy.FALLBACK_CODE)}'로 들어갔습니다")
+                               f"'{toc.path_of(taxonomy.FALLBACK_CODE)}'로 들어갔습니다")
             # An empty heading is normal and never "fixed": forcing one article
             # into every heading made the model misfile on days with no such news.
             used = len(set(codes.values()))
-            logger.info(f"분류 완료: {len(codes)}건을 {used}/{len(_CODES)}개 항목에 배치")
+            logger.info(f"분류 완료: {len(codes)}건을 {used}/{len(toc.codes)}개 항목에 배치")
             _save_eval("classify", {
                 "model": model, "strict": strict, "body_chars": limit,
                 "taxonomy": taxonomy.VERSION,
+                "industries": [i.code for i in toc.industries],
                 "articles": [{"id": a.info.id, "title": a.info.title,
                               "section": a.info.subcategory, "content": a.content[:limit]}
                              for a in articles],
@@ -535,7 +544,7 @@ async def classify_articles(
             raise
         except anthropic.AuthenticationError as e:
             logger.error(f"Anthropic API 인증 실패: {e}. API 키를 확인하세요.")
-            return _fallback_classification(articles, reason=f"API 인증 실패: {e}")
+            return _fallback_classification(articles, reason=f"API 인증 실패: {e}", toc=toc)
         except anthropic.RateLimitError as e:
             logger.warning(f"Rate limit hit: {e}")
             last_error = f"Rate limit: {e}"
@@ -546,16 +555,19 @@ async def classify_articles(
             logger.error(f"LLM classification failed (attempt {attempt}): {e}", exc_info=True)
             last_error = str(e)
 
-    return _fallback_classification(articles, reason=last_error or "Unknown error after 3 attempts")
+    return _fallback_classification(articles, reason=last_error or "Unknown error after 3 attempts",
+                                    toc=toc)
 
 
-def _fallback_classification(articles: list[ArticleWithContent], reason: str = "") -> ClassifiedOutput:
+def _fallback_classification(articles: list[ArticleWithContent], reason: str = "",
+                             toc: taxonomy.Toc | None = None) -> ClassifiedOutput:
     """Every article under the fallback heading, with the reason recorded."""
+    toc = toc or taxonomy.current()
     all_ids = [a.info.id for a in articles]
     logger.warning(f"Using FALLBACK classification for {len(all_ids)} articles. Reason: {reason}")
-    result = ClassifiedOutput(categories=taxonomy.empty_tree(), is_fallback=True,
+    result = ClassifiedOutput(categories=toc.empty_tree(), is_fallback=True,
                               fallback_reason=reason)
-    _park(result, all_ids)
+    _park(result, all_ids, toc)
     return result
 
 

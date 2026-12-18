@@ -14,7 +14,7 @@
             {% if wizard %}
             <p class="eyebrow"><span data-pxi="star"></span> FIRST RUN</p>
             <h1>반가워요! 몇 가지만 준비할게요</h1>
-            <p class="page-sub">Claude 키 · 더벨 계정 · 기기 인증 파일 · 팀 엑셀 · 자동화 순서로 진행돼요. 3분이면 끝나요.</p>
+            <p class="page-sub">Claude 키 · 더벨 계정 · 기기 인증 파일 · 팀 엑셀 · 목차 업종 · 자동화 순서로 진행돼요. 3분이면 끝나요.</p>
             {% else %}
             <p class="eyebrow"><span data-pxi="gear"></span> SETTINGS</p>
             <h1>설정</h1>
@@ -31,8 +31,9 @@
         <li data-step="2"><button type="button" data-goto="2"><span class="st-dot">2</span><span class="st-label">더벨 계정</span></button></li>
         <li data-step="3"><button type="button" data-goto="3"><span class="st-dot">3</span><span class="st-label">기기 인증</span></button></li>
         <li data-step="4"><button type="button" data-goto="4"><span class="st-dot">4</span><span class="st-label">관심 목록</span></button></li>
-        <li data-step="5"><button type="button" data-goto="5"><span class="st-dot">5</span><span class="st-label">자동화</span></button></li>
-        <li data-step="6"><button type="button" data-goto="6"><span class="st-dot">6</span><span class="st-label">완료</span></button></li>
+        <li data-step="5"><button type="button" data-goto="5"><span class="st-dot">5</span><span class="st-label">목차 업종</span></button></li>
+        <li data-step="6"><button type="button" data-goto="6"><span class="st-dot">6</span><span class="st-label">자동화</span></button></li>
+        <li data-step="7"><button type="button" data-goto="7"><span class="st-dot">7</span><span class="st-label">완료</span></button></li>
     </ol>
 
     <div class="setup-grid">
@@ -56,7 +57,7 @@
                 <div class="panel-head">
                     <span data-pxi="robot" data-s="3"></span>
                     <div>
-                        <div class="panel-step wz-only">STEP 1 / 5</div>
+                        <div class="panel-step wz-only">STEP 1 / 6</div>
                         <h2 tabindex="-1">Claude 연결</h2>
                         <p>기사 추천과 목차 분류에 쓰는 Claude API 키와 모델이에요.</p>
                     </div>
@@ -121,7 +122,7 @@
                 <div class="panel-head">
                     <span data-pxi="person" data-s="3"></span>
                     <div>
-                        <div class="panel-step wz-only">STEP 2 / 5 · 선택</div>
+                        <div class="panel-step wz-only">STEP 2 / 6 · 선택</div>
                         <h2 tabindex="-1">더벨 계정</h2>
                         <p>입력하면 기사 수집 때 자동으로 로그인해요. 비워 두면 열리는 브라우저 창에서 직접 로그인하면 돼요.</p>
                     </div>
@@ -159,7 +160,7 @@
                 <div class="panel-head">
                     <span data-pxi="lock" data-s="3"></span>
                     <div>
-                        <div class="panel-step wz-only">STEP 3 / 5</div>
+                        <div class="panel-step wz-only">STEP 3 / 6</div>
                         <h2 tabindex="-1">기기 인증 파일</h2>
                         <p>원래 쓰던 PC의 인증 파일을 올리면 이 PC에서도 같은 PC로 인식돼 로그인할 수 있어요.</p>
                     </div>
@@ -206,7 +207,7 @@
                 <div class="panel-head">
                     <span data-pxi="doc" data-s="3"></span>
                     <div>
-                        <div class="panel-step wz-only">STEP 4 / 5</div>
+                        <div class="panel-step wz-only">STEP 4 / 6</div>
                         <h2 tabindex="-1">관심 목록 · 팀 검색식 엑셀</h2>
                         <p>'뉴스클리핑 검색식' 엑셀을 올리면 피투자회사, 매각 추진 회사, 협업 운용사를 알아보고 유암코 목차에 맞게 나눠요.</p>
                     </div>
@@ -251,13 +252,79 @@
                 </div>
             </form>
 
-            <!-- 5 · automation ------------------------------------------------- -->
+            <!-- 5 · contents industries + crawl coverage --------------------- -->
             <form class="card panel" data-step="5" novalidate
+                  data-say="목차에 따로 모아 볼 업종과 더벨에서 읽을 섹션을 골라 주세요.&#10;체크돼 있는 건 추천 기본값이에요. 빼거나 더해도 돼요.">
+                <div class="panel-head">
+                    <span data-pxi="bars" data-s="3"></span>
+                    <div>
+                        <div class="panel-step wz-only">STEP 5 / 6</div>
+                        <h2 tabindex="-1">목차 업종 · 수집 범위</h2>
+                        <p>'피투자회사 업종 동향'에 따로 제목을 둘 업종과, 기사를 모을 더벨 섹션이에요. 체크를 빼면 목차와 수집에서 빠져요.</p>
+                    </div>
+                </div>
+
+                <fieldset class="pick" id="ind-pick">
+                    <legend class="field-label">목차 업종 <span class="opt" id="ind-count"></span></legend>
+                    {% for g in industry_catalog %}
+                    <div class="pick-sector" role="group" aria-label="{{ g.group }}">
+                        <div class="pick-sector-name">{{ g.group }}</div>
+                        <div class="pick-list">
+                            {% for i in g['items'] %}
+                            <label class="pick-item" title="{{ i.desc }}">
+                                <input type="checkbox" class="px-check" name="industry" value="{{ i.code }}"
+                                       data-default="{{ 1 if i.default else 0 }}"{% if i.selected %} checked{% endif %}>
+                                <span class="pick-name">{{ i.name }}</span>{% if i.default %}<span class="pick-badge">기본</span>{% endif %}
+                            </label>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% endfor %}
+                    <div class="field-hint">'기타 업종'은 늘 맨 끝에 있어요. 체크하지 않은 업종 기사도 피투자회사와 관련 있으면 그리로 가요.
+                        <strong>기본</strong> 표시는 팀 검색식의 업종 주제와 피투자회사 3곳 이상인 업종이에요.</div>
+                </fieldset>
+
+                <fieldset class="pick" id="sec-pick">
+                    <legend class="field-label">더벨 수집 범위 <span class="opt" id="sec-count"></span></legend>
+                    {% for g in section_groups %}
+                    <div class="pick-sector" role="group" aria-labelledby="sec-{{ g.code }}">
+                        <label class="pick-sector-name pick-all" id="sec-{{ g.code }}">
+                            <input type="checkbox" class="px-check" data-all="{{ g.name }}" aria-label="{{ g.name }} 전체">
+                            <span>{{ g.name }}</span><span class="pick-desc">{{ g.desc }}</span>
+                        </label>
+                        <div class="pick-list">
+                            {% for a in g.areas %}
+                            <label class="pick-item">
+                                <input type="checkbox" class="px-check" name="section" value="{{ a.code }}" data-group="{{ g.name }}"
+                                       data-default="{{ 1 if a.default else 0 }}"{% if a.selected %} checked{% endif %}>
+                                <span class="pick-name">{{ a.name }}</span>
+                            </label>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% endfor %}
+                    <div class="field-hint">섹션을 통째로 고르면 '전체' 목록 하나로 빠르게 읽어요. 많이 뺄수록 수집과 AI 추천이 빨라지고 비용도 줄어요.</div>
+                </fieldset>
+
+                <div class="row">
+                    <button type="button" class="btn btn-sm btn-ghost" id="btn-cov-reset"><span data-pxi="refresh"></span> 기본값으로</button>
+                </div>
+
+                <div class="panel-nav">
+                    <button type="button" class="btn btn-ghost wz-only" data-prev><span data-pxi="back"></span> 이전</button>
+                    <span class="spacer"></span>
+                    <button type="submit" class="btn btn-primary">{% if wizard %}다음 <span data-pxi="play"></span>{% else %}저장{% endif %}</button>
+                </div>
+                <div class="result-line" data-msg role="status"></div>
+            </form>
+
+            <!-- 6 · automation ------------------------------------------------- -->
+            <form class="card panel" data-step="6" novalidate
                   data-say="평일마다 정해진 시각에 제가 알아서 클리핑해 둘까요?&#10;시각과 완성본을 복사할 폴더를 골라 주세요.">
                 <div class="panel-head">
                     <span data-pxi="clock" data-s="3"></span>
                     <div>
-                        <div class="panel-step wz-only">STEP 5 / 5</div>
+                        <div class="panel-step wz-only">STEP 6 / 6</div>
                         <h2 tabindex="-1">자동화 · 저장 위치</h2>
                         <p>지금 정하지 않아도 돼요. 나중에 설정에서 언제든 바꿀 수 있어요.</p>
                     </div>
@@ -301,8 +368,8 @@
                 <div class="result-line" data-msg role="status"></div>
             </form>
 
-            <!-- 6 · done ------------------------------------------------------- -->
-            <form class="card panel" data-step="6" novalidate
+            <!-- 7 · done ------------------------------------------------------- -->
+            <form class="card panel" data-step="7" data-final novalidate
                   data-say="준비 끝! 이제 같이 일해요.&#10;브라우저를 닫아도 저는 트레이에서 기다리고 있을게요.">
                 <div class="panel-head">
                     <span data-pxi="star" data-s="3"></span>
@@ -350,9 +417,11 @@
         schedule: null,
         autostart: null,
         watchlist: null,
+        coverage: null,
         skipped: new Set(),
     };
     const panels = Array.from(document.querySelectorAll('.panel'));
+    const LAST = panels.length;
     const panel = (n) => panels.find(p => p.dataset.step === String(n));
     const guideText = document.getElementById('guide-text');
 
@@ -400,7 +469,7 @@
 
     /* ---- steps (wizard) ------------------------------------------------ */
     function go(n, focus = true) {
-        n = Math.max(1, Math.min(6, n));
+        n = Math.max(1, Math.min(LAST, n));
         state.step = n;
         state.reached = Math.max(state.reached, n);
         panels.forEach(p => p.classList.toggle('is-current', p.dataset.step === String(n)));
@@ -418,8 +487,8 @@
         guide(p.dataset.say || '');
         if (n === 3) loadDeviceStatus();
         if (n === 4) loadWatchlist();
-        if (n === 5) loadToggles();
-        if (n === 6) { buildSummary(); clawdSay('cheer', { big: true, text: '준비 끝! 최고예요!' }); }
+        if (n === 6) loadToggles();
+        if (n === LAST) { buildSummary(); clawdSay('cheer', { big: true, text: '준비 끝! 최고예요!' }); }
         else clawdSay('hop');
         if (focus) {
             const h = p.querySelector('h2');
@@ -792,7 +861,64 @@
         }
     });
 
-    /* ---- 5 · automation ----------------------------------------------------- */
+    /* ---- 5 · contents industries + crawl coverage ------------------------- */
+    const indBoxes = Array.from(document.querySelectorAll('input[name="industry"]'));
+    const secBoxes = Array.from(document.querySelectorAll('input[name="section"]'));
+    const allBoxes = Array.from(document.querySelectorAll('input[data-all]'));
+    const picked = (boxes) => boxes.filter(b => b.checked).map(b => b.value);
+
+    function syncCoverage() {
+        allBoxes.forEach((all) => {
+            const mine = secBoxes.filter(b => b.dataset.group === all.dataset.all);
+            const on = mine.filter(b => b.checked).length;
+            all.checked = on === mine.length;
+            all.indeterminate = on > 0 && on < mine.length;
+        });
+        const n = picked(indBoxes).length;
+        document.getElementById('ind-count').textContent = n ? `· ${n}개 + 기타 업종` : '· 기타 업종만';
+        const areas = picked(secBoxes).length;
+        const counter = document.getElementById('sec-count');
+        counter.textContent = areas ? `· ${areas}/${secBoxes.length}개 분야` : '· 하나 이상 골라 주세요';
+        counter.classList.toggle('is-err', !areas);
+    }
+    allBoxes.forEach((all) => all.addEventListener('change', () => {
+        secBoxes.filter(b => b.dataset.group === all.dataset.all).forEach((b) => { b.checked = all.checked; });
+        syncCoverage();
+        clawdSay('hop');
+    }));
+    indBoxes.concat(secBoxes).forEach((b) => b.addEventListener('change', syncCoverage));
+    document.getElementById('btn-cov-reset').addEventListener('click', () => {
+        indBoxes.concat(secBoxes).forEach((b) => { b.checked = b.dataset.default === '1'; });
+        syncCoverage();
+        msg(panel(5), '추천 기본값으로 돌렸어요. 저장해야 반영돼요.', 'ok');
+        clawdSay('hop');
+    });
+    syncCoverage();
+
+    async function saveCoverage() {
+        const sections = picked(secBoxes);
+        if (!sections.length) {
+            const first = secBoxes[0];
+            if (first) first.focus();
+            throw new Error('더벨 섹션을 하나 이상 골라 주세요.');
+        }
+        state.coverage = await post('/api/setup/coverage', { industries: picked(indBoxes), sections });
+    }
+
+    function coverageSummary() {
+        const inds = indBoxes.filter(b => b.checked).map(b => b.parentNode.querySelector('.pick-name').textContent);
+        const groups = allBoxes.map((all) => {
+            const mine = secBoxes.filter(b => b.dataset.group === all.dataset.all);
+            const on = mine.filter(b => b.checked).length;
+            return on === mine.length ? all.dataset.all : (on ? `${all.dataset.all} ${on}/${mine.length}` : '');
+        }).filter(Boolean);
+        return {
+            industries: inds.length ? `${inds.length}개 업종 · ${inds.slice(0, 3).join(', ')}${inds.length > 3 ? ' 외' : ''}` : '기타 업종만',
+            sections: groups.join(' · '),
+        };
+    }
+
+    /* ---- 6 · automation ----------------------------------------------------- */
     const timeInput = document.getElementById('auto-time');
     const scheduleToggle = document.getElementById('schedule-toggle');
     const autostartToggle = document.getElementById('autostart-toggle');
@@ -880,8 +1006,9 @@
         savedTime = t;
     }
 
-    /* ---- 6 · summary + finish -------------------------------------------- */
+    /* ---- 7 · summary + finish -------------------------------------------- */
     function buildSummary() {
+        const cov = coverageSummary();
         const rows = [
             ['Claude', state.configured, state.configured ? `연결됨 · ${chosenModel()}` : 'API 키 없음 — 1단계에서 넣어 주세요'],
             ['더벨 계정', !!document.getElementById('thebell-id').value.trim(),
@@ -894,6 +1021,8 @@
             ['관심 목록', !!state.watchlist, state.watchlist
                 ? `피투자회사 ${state.watchlist.counts.companies}곳 · 운용사 ${state.watchlist.counts.partners}곳`
                 : '아직 없음 — 4단계에서 팀 엑셀을 올려 주세요'],
+            ['목차 업종', true, cov.industries],
+            ['수집 범위', true, cov.sections],
             ['자동 클리핑', IS_WIN && scheduleToggle.checked,
                 IS_WIN && scheduleToggle.checked ? `평일 ${timeInput.value}` : '꺼짐 — 필요할 때 직접 시작'],
             ['복사 폴더', !!document.getElementById('delivery-dir').value.trim(),
@@ -925,7 +1054,7 @@
     }
 
     /* ---- submit: next (wizard) or save (settings) ------------------------ */
-    const SAVERS = { 1: save1, 2: save2, 3: async () => {}, 4: async () => {}, 5: save4 };
+    const SAVERS = { 1: save1, 2: save2, 3: async () => {}, 4: async () => {}, 5: saveCoverage, 6: save4 };
     panels.forEach((form) => {
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -934,7 +1063,7 @@
             msg(form, '');
             busy(btn, true);
             try {
-                if (step === 6) { await finish(btn); return; }
+                if (step === LAST) { await finish(btn); return; }
                 await SAVERS[step](form);
                 if (WIZARD) {
                     go(step + 1);

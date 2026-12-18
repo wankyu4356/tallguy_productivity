@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from app.config import DEFAULT_CLAUDE_MODEL, MODEL_CHOICES, reload_settings, settings
-from app.services import device_key
+from app.services import device_key, sections, taxonomy
 from app.utils.logging import get_logger
 from app.utils.paths import app_dir, env_file
 from app.utils.templating import create_templates
@@ -29,12 +29,14 @@ templates = create_templates()
 # Keys this page manages, in the order .env lists them. Anything else already
 # in the file is kept below them untouched.
 _MANAGED = ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "THEBELL_ID", "THEBELL_PW",
-            "THEBELL_DEVICE_KEY", "AUTO_RUN_TIME", "DELIVERY_DIR", "ONBOARDED")
+            "THEBELL_DEVICE_KEY", "TOC_INDUSTRIES", "CRAWL_SECTIONS",
+            "AUTO_RUN_TIME", "DELIVERY_DIR", "ONBOARDED")
 # Written even when empty, so the file shows where they go.
 _ALWAYS = ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "THEBELL_ID", "THEBELL_PW")
 _COMMENTS = {
     "THEBELL_ID": "# 더벨 로그인 (입력하면 자동 로그인, 비우면 브라우저에서 직접 로그인)",
     "THEBELL_DEVICE_KEY": "# 더벨 기기 인증키 (ejqpffhrmdls.tbl 내용 — 설정 화면에서 파일로 올리세요)",
+    "TOC_INDUSTRIES": "# 목차 업종과 더벨 수집 범위 (설정 화면의 체크박스, 비우면 기본값)",
     "AUTO_RUN_TIME": "# 자동 클리핑",
 }
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -154,6 +156,8 @@ def _page_context() -> dict:
         "model_choices": MODEL_CHOICES,
         "auto_run_time": settings.AUTO_RUN_TIME,
         "delivery_dir": settings.DELIVERY_DIR,
+        "industry_catalog": taxonomy.catalog(),
+        "section_groups": sections.overview(),
         "is_windows": sys.platform == "win32",
         "env_path": str(env_file()),
         "app_dir": str(app_dir()),
@@ -275,6 +279,66 @@ async def delete_watchlist():
     watchlist.clear()
     logger.info("관심 목록 삭제")
     return {"ok": True, **watchlist.summary()}
+
+
+# --- what the table of contents and the crawl cover ---------------------------
+# Two sets of checkboxes on the settings page: the industries that get their
+# own heading, and the thebell list areas a run reads.
+
+class CoverageRequest(BaseModel):
+    # None means "not on this form".
+    industries: list[str] | None = None
+    sections: list[str] | None = None
+
+
+def _coverage() -> dict:
+    toc = taxonomy.current()
+    return {
+        "ok": True,
+        "industries": [i.code for i in toc.industries],
+        "industry_defaults": [i.code for i in taxonomy.DEFAULT_INDUSTRIES],
+        "sections": sorted(sections.selected_codes()),
+        "section_defaults": sorted(sections.DEFAULT_CODES),
+        "plan": [label for label, _ in sections.plan()],
+    }
+
+
+@router.get("/api/setup/coverage")
+async def coverage_status():
+    return _coverage()
+
+
+@router.post("/api/setup/coverage")
+async def save_coverage(body: CoverageRequest):
+    updates: dict[str, str] = {}
+    clear: tuple[str, ...] = ()
+    if body.industries is not None:
+        known = {i.code for i in taxonomy.INDUSTRIES}
+        unknown = [c for c in body.industries if c not in known]
+        if unknown:
+            return _bad(f"모르는 업종이에요: {', '.join(unknown[:3])}")
+        value = taxonomy.selection_value(body.industries)
+        if value:
+            updates["TOC_INDUSTRIES"] = value
+        else:
+            clear += ("TOC_INDUSTRIES",)
+    if body.sections is not None:
+        unknown = [c for c in body.sections if c not in sections.AREA_CODES]
+        if unknown:
+            return _bad(f"모르는 더벨 섹션이에요: {', '.join(unknown[:3])}")
+        if not body.sections:
+            return _bad("더벨 섹션을 하나 이상 골라 주세요.")
+        value = sections.selection_value(body.sections)
+        if value:
+            updates["CRAWL_SECTIONS"] = value
+        else:
+            clear += ("CRAWL_SECTIONS",)
+    if updates or clear:
+        _write_env(updates, clear)
+        _reload()
+        toc = taxonomy.current()
+        logger.info(f"목차 업종 {len(toc.industries)}개 · 더벨 {len(sections.plan())}개 목록으로 저장")
+    return _coverage()
 
 
 # --- the daily unattended run and start-at-sign-in ---------------------------
