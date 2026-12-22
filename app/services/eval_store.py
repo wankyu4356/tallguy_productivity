@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.config import settings
+from app.models.schemas import ArticleInfo
 from app.utils.paths import data_path
 
 
@@ -39,6 +40,13 @@ def load(stage: str) -> list[dict]:
         except (OSError, json.JSONDecodeError):
             continue
     return out
+
+
+def article_infos(rec: dict) -> list[ArticleInfo]:
+    """The articles of one record, ready to go through the model again."""
+    return [ArticleInfo(id=a["id"], title=a["title"], url="", category="",
+                        subcategory=a.get("section", ""), summary=a.get("summary") or "")
+            for a in rec["articles"]]
 
 
 def _prune() -> None:

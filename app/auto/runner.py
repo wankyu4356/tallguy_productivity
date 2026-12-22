@@ -27,7 +27,7 @@ from app.auto import notify, preflight, state
 from app.config import settings
 from app.models.schemas import (ArticleInfo, ArticleRecommendation, ArticleWithContent,
                                 ClassifiedOutput, SessionState, SessionStatus)
-from app.services import llm_usage
+from app.services import claude_models, llm_usage
 from app.services.business_day import get_clipping_window, is_business_day
 from app.services.outputs import BASENAME, Outputs, build_outputs, date_label
 from app.utils.logging import get_logger, setup_logging
@@ -184,6 +184,7 @@ async def _do_crawl(browser: Browser, date_from: datetime, date_to: datetime, re
 
 async def _do_recommend(articles: list[ArticleInfo]):
     from app.services.llm_classifier import recommend_articles
+    await claude_models.check()         # at most once a day, wherever it happens
     return await recommend_articles(articles, max_count=settings.AUTO_MAX_COUNT or None,
                                     use_batch=True)
 
@@ -511,12 +512,16 @@ def _message(rep: dict) -> tuple[str, str]:
     if rep.get("archive"):
         lines.append(f"보관 폴더: {rep['archive']}")
     if u.get("total_tokens"):
-        lines.append(f"AI 사용량: {u['total_tokens']:,} 토큰 · 약 ${u.get('cost_usd_estimate', 0):.2f}")
+        cost = u.get("cost_usd_estimate")       # 0 when the model's price isn't known
+        lines.append(f"AI 사용량: {u['total_tokens']:,} 토큰" + (f" · 약 ${cost:.2f}" if cost else "")
+                     + "".join(f" · {claude_models.name(m)}" for m in u.get("models") or []))
     lines.append(f"소요 시간: {rep['elapsed_seconds'] / 60:.1f}분")
     return subject, "\n".join(lines)
 
 
 def _finish(r: _Run, status: str, reasons: list[str], tell: bool = True) -> RunResult:
+    if tell and not r.opts.dry_run:
+        r.notes += claude_models.take_news()
     rep = _report(r, status, reasons)
     subject, body = _message(rep)
     logger.info(f"[자동] ===== 종료: {status} | {' / '.join(reasons) or '정상'} =====")

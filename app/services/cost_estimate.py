@@ -25,8 +25,8 @@ import statistics
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.config import MODEL_CHOICES, settings
-from app.services import llm_usage
+from app.config import settings
+from app.services import claude_models
 from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -181,8 +181,8 @@ def volume(count: int | None = None) -> Volume:
 
 def run_usd(model: str, v: Volume, s: Shape | None = None) -> float | None:
     """One run in USD with `model` doing both steps (None if its price is unknown)."""
-    main = llm_usage.price(model)
-    triage = llm_usage.price(settings.RECOMMEND_MODEL or model)
+    main = claude_models.price(model)
+    triage = claude_models.price(claude_models.triage()) if settings.RECOMMEND_MODEL else main
     if not main or not triage:
         return None
     t = run_tokens(v.crawled, v.selected, s)
@@ -224,10 +224,9 @@ def overview(count: int | None = None, model: str | None = None) -> dict:
     if count is None:
         count = settings.AUTO_MAX_COUNT
     v, s = volume(count or None), shape()
-    names = {mid: label for mid, label, _ in MODEL_CHOICES}
-    chosen = model or settings.CLAUDE_MODEL
-    models = {mid: _priced(mid, label, v, s) for mid, label, _ in MODEL_CHOICES}
-    current = models.get(chosen) or _priced(chosen, names.get(chosen, chosen), v, s)
+    chosen = model or claude_models.active()
+    models = {mid: _priced(mid, label, v, s) for mid, label, _ in claude_models.choices()}
+    current = models.get(chosen) or _priced(chosen, claude_models.name(chosen), v, s)
     basis = (f"최근 자동 실행 {v.runs}회 기준" if v.runs else "보통 하루 기준")
     return {
         "crawled": v.crawled, "selected": v.selected, "fixed_count": bool(count),

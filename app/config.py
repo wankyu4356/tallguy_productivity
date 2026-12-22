@@ -5,26 +5,9 @@ from pydantic_settings import BaseSettings
 
 from app.utils.paths import data_path, env_file
 
-DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
-
-# What the setup page offers: (model id, name, one-line note). Any other id can
-# still be typed in by hand.
-MODEL_CHOICES = (
-    ("claude-sonnet-5-5", "Sonnet 5.5", "추천 · 빠르고 정확해요"),
-    ("claude-opus-5-5", "Opus 5.5", "가장 꼼꼼해요 · 비용 약 2배"),
-    ("claude-haiku-5-5", "Haiku 5.5", "가장 싸고 빨라요 · 분류 품질은 확인 필요"),
-    ("claude-sonnet-5", "Sonnet 5", "이전 기본값"),
-)
-
-_RETIRED_MODELS = {
-    "claude-sonnet-4-20250514": DEFAULT_CLAUDE_MODEL,
-    "claude-sonnet-4-5": DEFAULT_CLAUDE_MODEL,
-    "claude-sonnet-4-6": DEFAULT_CLAUDE_MODEL,
-    "claude-sonnet-4-6-20250627": DEFAULT_CLAUDE_MODEL,
-    "claude-3-5-sonnet-20241022": DEFAULT_CLAUDE_MODEL,
-    "claude-3-5-sonnet-20240620": DEFAULT_CLAUDE_MODEL,
-    "claude-3-sonnet-20240229": DEFAULT_CLAUDE_MODEL,
-}
+# Where a new installation starts. From there app/services/claude_models.py
+# follows new versions, so this only needs to be a model that still exists.
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-6"
 
 
 class Settings(BaseSettings):
@@ -42,19 +25,20 @@ class Settings(BaseSettings):
     # Claude API
     ANTHROPIC_API_KEY: str = ""
     CLAUDE_MODEL: str = DEFAULT_CLAUDE_MODEL
+    # Move on to a newer version of the same model by itself, once it has passed
+    # a trial and costs no more. False = stay on exactly the version above until
+    # Anthropic retires it.
+    CLAUDE_AUTO_UPDATE: bool = True
 
     @field_validator("CLAUDE_MODEL", mode="after")
     @classmethod
-    def _upgrade_retired_model(cls, v: str) -> str:
-        v = (v or "").strip()
-        if not v:
-            return DEFAULT_CLAUDE_MODEL
-        return _RETIRED_MODELS.get(v, v)
+    def _blank_means_default(cls, v: str) -> str:
+        return (v or "").strip() or DEFAULT_CLAUDE_MODEL
 
     # --- Token economy (see app/services/llm_usage.py) ---
     # Model for the title+summary triage step. Empty = same as CLAUDE_MODEL.
-    # "claude-haiku-4-5" halves that step's price; check quality with
-    # tools/eval_llm.py before switching.
+    # A Haiku makes that step far cheaper; check quality with tools/eval_llm.py
+    # before switching.
     RECOMMEND_MODEL: str = ""
     # Reasoning depth for classification. The API default is "high"; a fixed
     # taxonomy rarely needs it. A user-requested re-classification uses "high".

@@ -13,7 +13,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from app.config import MODEL_CHOICES, settings
+from app.config import settings
 from app.utils.logging import get_logger
 from app.utils.paths import env_file
 
@@ -38,20 +38,20 @@ class Check:
 
 # --- settings ---------------------------------------------------------------
 
-def _model_label(model: str) -> str:
-    for code, label, _ in MODEL_CHOICES:
-        if code == model:
-            return label
-    return model
-
-
 def _claude() -> Check:
     if not settings.ANTHROPIC_API_KEY:
         return Check("claude", "설정", "Claude API 키", ERROR,
                      "키가 없어서 기사 추천과 분류를 할 수 없어요.",
                      "설정 1단계에서 API 키를 넣어 주세요.", "/setup#step-1")
-    return Check("claude", "설정", "Claude API 키", OK,
-                 f"등록됨 · 모델 {_model_label(settings.CLAUDE_MODEL)}", href="/setup#step-1")
+    return Check("claude", "설정", "Claude API 키", OK, "등록됨", href="/setup#step-1")
+
+
+def _model() -> Check:
+    from app.services import claude_models
+
+    s = claude_models.status()
+    fix = "설정 1단계에서 다른 모델을 고를 수 있어요." if s["newer"] or s["kind"] == ERROR else ""
+    return Check("model", "설정", "Claude 모델", s["kind"], f"{s['name']} · {s['text']}", fix, "/setup#step-1")
 
 
 def _thebell_account() -> Check:
@@ -293,7 +293,7 @@ def _online() -> list[Check]:
     ]
 
 
-_CHECKS = (_claude, _thebell_account, _device, _watchlist, _coverage, _pick_count,
+_CHECKS = (_claude, _model, _thebell_account, _device, _watchlist, _coverage, _pick_count,
            _edge, _output, _archive, _delivery, _settings_file,
            _schedule, _autostart, _notify, _last_run)
 

@@ -17,3 +17,19 @@ def _default_coverage(monkeypatch):
     from app.config import settings
     monkeypatch.setattr(settings, "TOC_INDUSTRIES", "")
     monkeypatch.setattr(settings, "CRAWL_SECTIONS", "")
+
+
+@pytest.fixture(autouse=True)
+def _offline_models(monkeypatch, tmp_path_factory):
+    """No test asks Anthropic which models exist or reads the developer's own
+    state/models.json. Tests about that bring their own answers."""
+    import asyncio
+
+    from app.services import claude_models
+    path = tmp_path_factory.mktemp("models") / "models.json"
+
+    async def no_network():
+        raise ConnectionError("tests stay offline")
+    monkeypatch.setattr(claude_models, "file_path", lambda: path)
+    monkeypatch.setattr(claude_models, "_refresh", no_network)
+    monkeypatch.setattr(claude_models, "_lock", asyncio.Lock())     # one per event loop

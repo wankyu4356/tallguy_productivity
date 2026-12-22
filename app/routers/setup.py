@@ -17,8 +17,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
-from app.config import DEFAULT_CLAUDE_MODEL, MODEL_CHOICES, reload_settings, settings
-from app.services import cost_estimate, device_key, folder_picker, sections, taxonomy
+from app.config import DEFAULT_CLAUDE_MODEL, reload_settings, settings
+from app.services import claude_models, cost_estimate, device_key, folder_picker, sections, taxonomy
 from app.utils.logging import get_logger
 from app.utils.paths import app_dir, env_file
 from app.utils.templating import create_templates
@@ -29,12 +29,13 @@ templates = create_templates()
 
 # Keys this page manages, in the order .env lists them. Anything else already
 # in the file is kept below them untouched.
-_MANAGED = ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "THEBELL_ID", "THEBELL_PW",
+_MANAGED = ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "CLAUDE_AUTO_UPDATE", "THEBELL_ID", "THEBELL_PW",
             "THEBELL_DEVICE_KEY", "TOC_INDUSTRIES", "CRAWL_SECTIONS",
             "AUTO_RUN_TIME", "AUTO_MAX_COUNT", "DELIVERY_DIR", "ONBOARDED")
 # Written even when empty, so the file shows where they go.
 _ALWAYS = ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "THEBELL_ID", "THEBELL_PW")
 _COMMENTS = {
+    "CLAUDE_MODEL": "# 고른 모델. CLAUDE_AUTO_UPDATE=true면 새 버전으로 알아서 바뀝니다 (이 줄은 그대로)",
     "THEBELL_ID": "# 더벨 로그인 (입력하면 자동 로그인, 비우면 브라우저에서 직접 로그인)",
     "THEBELL_DEVICE_KEY": "# 더벨 기기 인증키 (ejqpffhrmdls.tbl 내용 — 설정 화면에서 파일로 올리세요)",
     "TOC_INDUSTRIES": "# 목차 업종과 더벨 수집 범위 (설정 화면의 체크박스, 비우면 기본값)",
@@ -57,6 +58,7 @@ class SetupRequest(BaseModel):
     THEBELL_PW: str = ""
     CLAUDE_MODEL: str = ""
     # None means "not on this form"; "" clears DELIVERY_DIR, 0 lets AI decide.
+    CLAUDE_AUTO_UPDATE: bool | None = None
     AUTO_RUN_TIME: str | None = None
     AUTO_MAX_COUNT: int | None = None
     DELIVERY_DIR: str | None = None
@@ -156,8 +158,11 @@ def _page_context() -> dict:
         "has_thebell_pw": bool(settings.THEBELL_PW),
         "device": device_key.describe(settings.THEBELL_DEVICE_KEY),
         "device_file_name": device_key.FILE_NAME,
-        "claude_model": settings.CLAUDE_MODEL,
-        "model_choices": MODEL_CHOICES,
+        "claude_model": claude_models.active(),
+        "claude_auto_update": settings.CLAUDE_AUTO_UPDATE,
+        "default_model": DEFAULT_CLAUDE_MODEL,
+        "model_choices": claude_models.choices(),
+        "model_status": claude_models.status(),
         "auto_run_time": settings.AUTO_RUN_TIME,
         "auto_max_count": settings.AUTO_MAX_COUNT,
         "count_min": COUNT_MIN, "count_max": COUNT_MAX,
@@ -186,7 +191,9 @@ async def save_setup(body: SetupRequest):
                for k in ("ANTHROPIC_API_KEY", "THEBELL_ID", "THEBELL_PW", "CLAUDE_MODEL")}
     clear: tuple[str, ...] = ()
     if updates["CLAUDE_MODEL"] and not _MODEL_RE.match(updates["CLAUDE_MODEL"]):
-        return _bad("모델 이름 형식이 올바르지 않아요 (예: claude-sonnet-5-5).")
+        return _bad(f"모델 이름 형식이 올바르지 않아요 (예: {DEFAULT_CLAUDE_MODEL}).")
+    if body.CLAUDE_AUTO_UPDATE is not None:
+        updates["CLAUDE_AUTO_UPDATE"] = "true" if body.CLAUDE_AUTO_UPDATE else "false"
     if body.AUTO_RUN_TIME is not None and body.AUTO_RUN_TIME.strip():
         if not _TIME_RE.match(body.AUTO_RUN_TIME.strip()):
             return _bad("자동 클리핑 시각은 24시간 HH:MM 형식이에요 (예: 10:10).")
@@ -214,6 +221,19 @@ async def save_setup(body: SetupRequest):
         "onboarded": settings.ONBOARDED,
         "env_path": str(env_file()),
     }
+
+
+class CheckModelsRequest(BaseModel):
+    """Nothing to say, but it has to be said in JSON: another website open in
+    the browser can't send that here, and a trial costs money."""
+
+
+@router.post("/api/setup/models/check")
+async def check_models(body: CheckModelsRequest):
+    """Look for a newer model version now, trial included when there is one."""
+    if not settings.ANTHROPIC_API_KEY:
+        return _bad("API 키를 먼저 저장해 주세요.")
+    return {"ok": True, **await claude_models.check(force=True)}
 
 
 # --- cost estimate and folder picker -----------------------------------------
@@ -506,7 +526,7 @@ def _probe(api_key: str, model: str) -> tuple[bool, str]:
 @router.post("/api/setup/test")
 async def test_connection(body: TestRequest):
     api_key = body.ANTHROPIC_API_KEY.strip() or settings.ANTHROPIC_API_KEY
-    model = body.CLAUDE_MODEL.strip() or settings.CLAUDE_MODEL
+    model = body.CLAUDE_MODEL.strip() or claude_models.active()
     if not api_key:
         return {"ok": False, "message": "먼저 API 키를 입력해 주세요."}
 

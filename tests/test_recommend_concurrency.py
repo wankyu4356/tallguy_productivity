@@ -94,13 +94,13 @@ async def test_small_target_no_longer_rounds_down_to_zero(monkeypatch):
     assert sum(r.recommended for r in recs) == 5
 
 
-async def test_failed_batch_is_flagged_not_dropped(monkeypatch):
+async def test_a_batch_that_keeps_failing_is_narrowed_down_and_flagged(monkeypatch):
     _install(monkeypatch, fail_first_n={1})
     recs = await lc.recommend_articles(_articles(lc.RECOMMEND_BATCH_SIZE * 2))
-    first = recs[:lc.RECOMMEND_BATCH_SIZE]
+    first = recs[:lc.RECOMMEND_RETRY_SIZE]                    # the piece the trouble is in
     assert all(r.failed and r.recommended for r in first)     # shown for manual choice
     assert "수동 선택" in first[0].reason
-    assert not any(r.failed for r in recs[lc.RECOMMEND_BATCH_SIZE:])
+    assert not any(r.failed for r in recs[lc.RECOMMEND_RETRY_SIZE:])
 
 
 async def test_progress_reports_every_batch(monkeypatch):

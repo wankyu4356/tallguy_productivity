@@ -12,7 +12,7 @@ from app.config import settings
 from app.models.schemas import (
     ArticleInfo, ArticleRecommendation, ArticleWithContent, ClassifiedOutput,
 )
-from app.services import taxonomy
+from app.services import claude_models, taxonomy
 from app.services.llm_usage import TokenBudgetExceeded, tracker
 from app.utils.logging import get_logger
 
@@ -34,6 +34,11 @@ RECOMMEND_CONCURRENCY = 6
 # Small batches on purpose: they run in parallel, and a failed one costs less.
 RECOMMEND_BATCH_SIZE = 20
 RECOMMEND_RETRY_WAIT = 2.0     # seconds before failed batches get their second try
+# A list that got no usable answer is asked about again in pieces this small:
+# when one article is the reason, the others still get theirs.
+RECOMMEND_RETRY_SIZE = 5
+CLASSIFY_RETRY_SIZE = 8
+CLASSIFY_RETRY_WAIT = 2.0      # seconds before the second try, twice that before the third
 # Second look: articles the first pass left out although their title or summary
 # carries one of these words are judged once more, on their own, with the
 # instruction that missing one is worse than picking one too many.
@@ -83,8 +88,14 @@ def _cached_system(text: str) -> list[dict]:
 
 
 def _text_of(response) -> str:
-    return next((b.text for b in getattr(response, "content", [])
-                 if getattr(b, "type", None) == "text"), "")
+    """The answer in a reply, its last text block. "" when the model gave none:
+    it declined, was cut off, or could not keep to the format (billed anyway)."""
+    stop = getattr(response, "stop_reason", None)
+    if stop in ("refusal", "schema_enforcement_failed", "max_tokens"):
+        logger.warning(f"Claude 응답을 쓸 수 없음 | stop_reason={stop}")
+        return ""
+    texts = [b.text for b in getattr(response, "content", []) if getattr(b, "type", None) == "text"]
+    return texts[-1] if texts else ""
 
 
 def _request_kwargs(model: str, base: dict, effort: str | None, schema: dict | None) -> dict:
@@ -103,15 +114,21 @@ def _request_kwargs(model: str, base: dict, effort: str | None, schema: dict | N
 async def _call_llm(client, stage: str, *, model: str, system, messages,
                     max_tokens: int, effort: str | None = None,
                     schema: dict | None = None):
-    """One Messages call: budget check, graceful feature fallback, usage record."""
+    """One Messages call: budget check, a stand-in for a retired model, graceful
+    feature fallback, usage record."""
     usage = tracker()
     usage.check_budget()
-    base = dict(model=model, max_tokens=max_tokens, system=system, messages=messages)
+    model = claude_models.successor(model)
     while True:
+        base = dict(model=model, max_tokens=max_tokens, system=system, messages=messages)
         kwargs = _request_kwargs(model, base, effort, schema)
         try:
             response = await client.messages.create(**kwargs)
             break
+        except anthropic.NotFoundError:         # retired since the last daily look
+            model = await claude_models.replace_retired(model)
+            if not model:
+                raise
         except (TypeError, anthropic.BadRequestError) as e:
             oc = kwargs.get("output_config")
             if not oc:
@@ -132,13 +149,15 @@ async def _call_llm(client, stage: str, *, model: str, system, messages,
 # described articles nobody would read about. Choosing the final N happens here
 # in code, across all batches: per-batch quotas rounded small targets down to
 # zero and capped a batch that happened to hold the day's best articles.
+# The score comes last because a list whose items end in free text may stop
+# after its first item.
 _RECOMMEND_SCHEMA = {
     "type": "object",
     "properties": {"picks": {"type": "array", "items": {
         "type": "object",
-        "properties": {"n": {"type": "integer"}, "s": {"type": "integer"},
-                       "r": {"type": "string"}},
-        "required": ["n", "s", "r"], "additionalProperties": False}}},
+        "properties": {"n": {"type": "integer"}, "r": {"type": "string"},
+                       "s": {"type": "integer"}},
+        "required": ["n", "r", "s"], "additionalProperties": False}}},
     "required": ["picks"], "additionalProperties": False,
 }
 _FAILED_REASON = "자동 추천 실패 - 수동 선택 필요"
@@ -167,7 +186,7 @@ def _recommend_prompt(numbered: list[tuple[int, ArticleInfo]], total: int,
 기사 목록:
 {lines}
 
-JSON으로만 답하세요: {{"picks":[{{"n":기사번호,"s":점수,"r":"이유 20자 이내"}}]}}"""
+JSON으로만 답하세요: {{"picks":[{{"n":기사번호,"r":"이유 20자 이내","s":점수}}]}}"""
 
 
 def _parse_picks(text: str, numbered: list[tuple[int, ArticleInfo]]) -> dict[str, tuple[int, str]] | None:
@@ -285,6 +304,9 @@ async def recommend_articles(
     max_count: int | None = None,
     on_step: callable | None = None,
     use_batch: bool = False,
+    *,
+    model: str | None = None,
+    rehearsal: bool = False,
 ) -> list[ArticleRecommendation]:
     """Pick the articles worth clipping.
 
@@ -299,12 +321,15 @@ async def recommend_articles(
             watchlist articles are kept even beyond it).
         on_step: Called as (done, total, message) as batches complete.
         use_batch: Send through the Batches API (unattended runs only).
+        model: Use this one instead of the one in the settings.
+        rehearsal: A replay to judge a model by. It leaves no record, and gets
+            no examples of past corrections, since those are the answers.
     """
     if not articles:
         return []
 
     client = _get_async_client()
-    model = settings.RECOMMEND_MODEL or settings.CLAUDE_MODEL
+    model = model or claude_models.triage()
     numbered_all = list(enumerate(articles, start=1))
     size = RECOMMEND_BATCH_SIZE
     batches = [numbered_all[i:i + size] for i in range(0, len(numbered_all), size)]
@@ -318,9 +343,10 @@ async def recommend_articles(
         logger.warning(f"관심 목록 대조 실패: {e}")
         locked = {}
     flags = {aid: reason for aid, (_, reason) in locked.items()}
-    system = _cached_system(recommend_system_prompt(toc) + _watchlist(toc) + _learned("recommend"))
+    system = _cached_system(recommend_system_prompt(toc) + _watchlist(toc)
+                            + ("" if rehearsal else _learned("recommend")))
     base = lambda nb, second=False: dict(   # noqa: E731
-        model=model, max_tokens=2048, system=system,
+        model=model, max_tokens=4096, system=system,
         messages=[{"role": "user", "content": _recommend_prompt(
             nb, len(articles), max_count, flags, second_look=second)}])
 
@@ -363,7 +389,7 @@ async def recommend_articles(
     sem = asyncio.Semaphore(RECOMMEND_CONCURRENCY)
     done_count = total_batches - len(pending)
 
-    async def run_live(batch_no: int, nb, second: bool = False) -> None:
+    async def run_live(batch_no: int | str, nb, second: bool = False, counted: bool = True) -> None:
         nonlocal done_count
         async with sem:
             t0 = time.monotonic()
@@ -379,20 +405,23 @@ async def recommend_articles(
                 logger.error(f"Recommend batch {batch_no}/{total_batches} failed: {e}", exc_info=True)
                 if not second:
                     failed_batches.append((batch_no, nb))
-        if not second:
+        if counted and not second:
             done_count += 1
             if on_step:
                 on_step(done_count, total_batches, f"{done_count}/{total_batches}번째 묶음 완료")
 
     await asyncio.gather(*(run_live(no, nb) for no, nb in pending))
     if failed_batches:
-        # One more try for the batches that failed — a transient error should
-        # not leave twenty articles for someone to sort by hand.
+        # One more try, in smaller pieces — neither a transient error nor one
+        # awkward article should leave twenty for someone to sort by hand.
         retry, failed_batches[:] = list(failed_batches), []
-        logger.info(f"Recommend: 실패한 묶음 {len(retry)}개 재시도")
-        done_count -= len(retry)
+        logger.info(f"Recommend: 실패한 묶음 {len(retry)}개를 {RECOMMEND_RETRY_SIZE}건씩 재시도")
+        if on_step:
+            on_step(total_batches, total_batches, f"실패한 묶음 {len(retry)}개 다시 시도 중")
         await asyncio.sleep(RECOMMEND_RETRY_WAIT)
-        await asyncio.gather(*(run_live(no, nb) for no, nb in retry))
+        await asyncio.gather(*(run_live(f"{no}-{i // RECOMMEND_RETRY_SIZE + 1}",
+                                        nb[i:i + RECOMMEND_RETRY_SIZE], counted=False)
+                               for no, nb in retry for i in range(0, len(nb), RECOMMEND_RETRY_SIZE)))
     failed_ids = {a.id for _, nb in failed_batches for _, a in nb}
 
     # Second look at what the first pass passed over.
@@ -431,15 +460,17 @@ async def recommend_articles(
         f"(관심 목록 {len(set(locked) & chosen_set)}, 다시 보기 {len(rescued & chosen_set)}), "
         f"{len(failed_ids)} failed, {total_batches} batches in {time.monotonic() - started:.1f}s"
     )
-    _save_eval("recommend", {
-        "model": model, "max_count": max_count, "taxonomy": taxonomy.VERSION,
-        "industries": [i.code for i in toc.industries],
-        "articles": [{"id": a.id, "title": a.title, "section": a.subcategory,
-                      "summary": a.summary} for a in articles],
-        "picked": sorted(chosen_set), "scores": {k: v[0] for k, v in scores.items()},
-        "locked": sorted(locked), "rescued": sorted(rescued),
-        "failed": sorted(failed_ids),
-    })
+    if not rehearsal:
+        _save_eval("recommend", {
+            "model": claude_models.successor(model), "max_count": max_count,
+            "taxonomy": taxonomy.VERSION,
+            "industries": [i.code for i in toc.industries],
+            "articles": [{"id": a.id, "title": a.title, "section": a.subcategory,
+                          "summary": a.summary} for a in articles],
+            "picked": sorted(chosen_set), "scores": {k: v[0] for k, v in scores.items()},
+            "locked": sorted(locked), "rescued": sorted(rescued),
+            "failed": sorted(failed_ids),
+        })
     return recs
 
 
@@ -515,27 +546,37 @@ def _park(result: ClassifiedOutput, ids: list[str], toc: taxonomy.Toc) -> None:
     result.article_order = toc.order(slot)
 
 
-async def _classify_missing(client, model: str, system, missing: list, limit: int,
-                            effort: str | None, schema: dict) -> list:
-    """One follow-up call for the articles a classification reply skipped."""
+def _items_of(response) -> list:
+    """The entries of a classification reply; [] when there are none to read."""
+    text = _text_of(response)
+    raw = _extract_json(text)
+    data = json.loads(raw) if raw else None
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        logger.error(f"분류 응답을 읽지 못함 (첫 500자): {text[:500]}")
+        return []
+    return items
+
+
+async def _classify_some(client, model: str, system, some: list, limit: int,
+                         effort: str | None, schema: dict) -> list:
+    """A small call for a few of the articles; [] when it fails."""
     text = "\n---\n".join(
         f"[{n}] 제목: {a.info.title}\n출처 섹션(참고용): {a.info.subcategory}\n본문:\n{a.content[:limit]}"
-        for n, a in missing)
+        for n, a in some)
     try:
         response = await _call_llm(
             client, "classify-missing", model=model, system=system,
             messages=[{"role": "user", "content": "기사들:\n" + text + "\n\n" + _OUTPUT_SPEC}],
-            max_tokens=4096, effort=effort, schema=schema)
-        raw = _extract_json(_text_of(response))
-        items = json.loads(raw).get("items") if raw else None
-        wanted = {n for n, _ in missing}
-        got = [i for i in (items or []) if isinstance(i, dict) and i.get("n") in wanted]
-        logger.info(f"Classification: 빠진 {len(missing)}건 중 {len(got)}건 추가 분류")
+            max_tokens=8192, effort=effort, schema=schema)
+        wanted = {n for n, _ in some}
+        got = [i for i in _items_of(response) if isinstance(i, dict) and i.get("n") in wanted]
+        logger.info(f"Classification: {len(some)}건 중 {len(got)}건 추가 분류")
         return got
     except TokenBudgetExceeded:
         raise
     except Exception as e:
-        logger.warning(f"빠진 기사 추가 분류 실패 (기존 결과 유지): {e}")
+        logger.warning(f"기사 {len(some)}건 추가 분류 실패: {e}")
         return []
 
 
@@ -543,6 +584,9 @@ async def classify_articles(
     articles: list[ArticleWithContent],
     strict: bool = False,
     previous_issues: str = "",
+    *,
+    model: str | None = None,
+    rehearsal: bool = False,
 ) -> ClassifiedOutput:
     """Sort articles into the table of contents.
 
@@ -550,6 +594,7 @@ async def classify_articles(
         articles: Articles with content to classify.
         strict: A user-requested re-classification: deeper reasoning, and
                 `previous_issues` is passed along as what to look at again.
+        model, rehearsal: As in recommend_articles().
     """
     if not articles:
         return ClassifiedOutput()
@@ -559,7 +604,7 @@ async def classify_articles(
         return _fallback_classification(articles, reason="API 키 미설정", toc=toc)
 
     client = _get_async_client()
-    model = settings.CLAUDE_MODEL
+    model = model or claude_models.active()
     limit = max(200, settings.CLASSIFY_BODY_CHARS)
     numbered = list(enumerate(articles, start=1))
     id_by_n = {n: a.info.id for n, a in numbered}
@@ -575,7 +620,7 @@ async def classify_articles(
     tail += "\n" + _OUTPUT_SPEC
 
     system = _cached_system(CLASSIFY_SYSTEM_PROMPT + "\n\n" + classify_rules(toc)
-                            + _watchlist(toc) + _learned("classify", toc))
+                            + _watchlist(toc) + ("" if rehearsal else _learned("classify", toc)))
     schema = _classify_schema(toc)
     messages = [{"role": "user", "content": [
         {"type": "text", "text": "기사들:\n" + articles_text, "cache_control": {"type": "ephemeral"}},
@@ -583,41 +628,35 @@ async def classify_articles(
     ]}]
     effort = "high" if strict else (settings.CLASSIFY_EFFORT or None)
 
-    last_error = None
+    last_error, in_pieces = None, False
     for attempt in range(3):
         try:
             if attempt > 0:
-                wait = 2 ** attempt
-                logger.info(f"Classification retry {attempt}/2, waiting {wait}s...")
+                wait = CLASSIFY_RETRY_WAIT * attempt
+                logger.info(f"Classification retry {attempt}/2, waiting {wait:g}s...")
                 await asyncio.sleep(wait)
 
-            response = await _call_llm(
-                client, "classify-strict" if strict else "classify", model=model,
-                system=system, messages=messages, max_tokens=16384,
-                effort=effort, schema=schema)
-            text = _text_of(response)
-            stop_reason = getattr(response, "stop_reason", None)
-            logger.info(f"LLM classification response: {len(text)} chars, "
-                        f"stop_reason={stop_reason}, model={model}")
-            if stop_reason == "max_tokens":
-                last_error = "Response truncated (max_tokens)"
-                logger.warning("Classification response truncated (max_tokens reached)! Retrying...")
-                continue
+            if in_pieces:
+                sem = asyncio.Semaphore(RECOMMEND_CONCURRENCY)
 
-            raw = _extract_json(text)
-            if not raw:
-                last_error = "JSON extraction failed"
-                logger.error(f"Failed to extract JSON from LLM response (first 500): {text[:500]}")
-                continue
-            items = json.loads(raw).get("items")
-            if not isinstance(items, list):
-                last_error = "no 'items' list in response"
-                continue
+                async def piece(some: list) -> list:
+                    async with sem:
+                        return await _classify_some(client, model, system, some, limit, effort, schema)
+
+                items = sum(await asyncio.gather(*(
+                    piece(numbered[i:i + CLASSIFY_RETRY_SIZE])
+                    for i in range(0, len(numbered), CLASSIFY_RETRY_SIZE))), [])
+            else:
+                response = await _call_llm(
+                    client, "classify-strict" if strict else "classify", model=model,
+                    system=system, messages=messages, max_tokens=16384,
+                    effort=effort, schema=schema)
+                items = _items_of(response)
 
             result, tiers, codes = _build_tree(items, id_by_n, toc)
             if not codes:
-                last_error = "0 articles classified from response"
-                logger.error(f"Classification returned 0 articles! (first 500): {text[:500]}")
+                last_error, in_pieces = "AI 응답에 분류 결과가 없습니다", True
+                logger.error(f"분류 결과 0건 — {CLASSIFY_RETRY_SIZE}건씩 나눠 다시 시도")
                 continue
 
             if len(codes) < len(articles):
@@ -625,8 +664,8 @@ async def classify_articles(
                 # hundred tokens, instead of parking them under the fallback
                 # heading or paying for the whole list a second time.
                 missing = [(n, a) for n, a in numbered if a.info.id not in codes]
-                extra = await _classify_missing(client, model, system, missing, limit,
-                                                effort, schema)
+                extra = await _classify_some(client, model, system, missing, limit,
+                                             effort, schema)
                 if extra:
                     items = items + extra
                     result, tiers, codes = _build_tree(items, id_by_n, toc)
@@ -642,15 +681,16 @@ async def classify_articles(
             # into every heading made the model misfile on days with no such news.
             used = len(set(codes.values()))
             logger.info(f"분류 완료: {len(codes)}건을 {used}/{len(toc.codes)}개 항목에 배치")
-            _save_eval("classify", {
-                "model": model, "strict": strict, "body_chars": limit,
-                "taxonomy": taxonomy.VERSION,
-                "industries": [i.code for i in toc.industries],
-                "articles": [{"id": a.info.id, "title": a.info.title,
-                              "section": a.info.subcategory, "content": a.content[:limit]}
-                             for a in articles],
-                "placement": codes, "tiers": tiers,
-            })
+            if not rehearsal:
+                _save_eval("classify", {
+                    "model": claude_models.successor(model), "strict": strict, "body_chars": limit,
+                    "taxonomy": taxonomy.VERSION,
+                    "industries": [i.code for i in toc.industries],
+                    "articles": [{"id": a.info.id, "title": a.info.title,
+                                  "section": a.info.subcategory, "content": a.content[:limit]}
+                                 for a in articles],
+                    "placement": codes, "tiers": tiers,
+                })
             return result
 
         except TokenBudgetExceeded:
@@ -661,9 +701,6 @@ async def classify_articles(
         except anthropic.RateLimitError as e:
             logger.warning(f"Rate limit hit: {e}")
             last_error = f"Rate limit: {e}"
-        except json.JSONDecodeError as e:
-            logger.error(f"JSON parsing failed: {e}")
-            last_error = f"JSON parse error: {e}"
         except Exception as e:
             logger.error(f"LLM classification failed (attempt {attempt}): {e}", exc_info=True)
             last_error = str(e)

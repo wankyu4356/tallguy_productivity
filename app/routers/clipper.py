@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.models.schemas import SessionState, SessionStatus, ArticleWithContent
+from app.services import claude_models
 from app.services.business_day import get_clipping_window
 from app.utils.logging import get_logger
 from app.utils.templating import create_templates
@@ -300,6 +301,7 @@ async def _recommend_task(session_id: str, max_count: int | None = None):
         session.status = SessionStatus.RECOMMEND_DONE
         recommended_count = sum(1 for r in recommendations if r.recommended)
         elapsed = _time.time() - t0
+        session.progress_messages += claude_models.take_news()      # a switch before or during this run
         session.progress_messages.append(
             f"추천 완료: {recommended_count}/{len(recommendations)}개 기사 추천됨 ({elapsed:.0f}초)"
         )

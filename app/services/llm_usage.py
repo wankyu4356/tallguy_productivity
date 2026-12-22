@@ -8,32 +8,19 @@ picked, and every one of them then went through body fetch and classification).
 from __future__ import annotations
 
 import contextvars
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
+from app.services import claude_models
 from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-# USD per million tokens: (input, output, cache read). Used only for the
-# estimates in logs, reports and the settings page — the bill is whatever
-# Anthropic says it is. A five-minute cache write costs 1.25x input and the
-# Message Batches API halves everything.
-_PRICES = {
-    "claude-fable-5-2": (8.0, 40.0, 0.20),
-    "claude-opus-5-5": (4.0, 20.0, 0.20),
-    "claude-sonnet-5-5": (2.0, 10.0, 0.10),
-    "claude-haiku-5-5": (0.10, 0.50, 0.01),
-    "claude-opus-5": (5.0, 25.0, 0.50),
-    "claude-sonnet-5": (2.0, 10.0, 0.20),
-    "claude-sonnet-4-6": (3.0, 15.0, 0.30),
-    "claude-haiku-4-5": (1.0, 5.0, 0.10),
-}
+# Prices come from claude_models.price(). They are used only for the estimates
+# in logs, reports and the settings page — the bill is whatever Anthropic says
+# it is. A five-minute cache write costs 1.25x input and the Message Batches
+# API halves everything.
 _CACHE_WRITE, _BATCH = 1.25, 0.5
-
-
-def price(model: str) -> tuple[float, float, float] | None:
-    """(input, output, cache read) in USD per million tokens, or None if unknown."""
-    return _PRICES.get(model)
 
 
 class TokenBudgetExceeded(RuntimeError):
@@ -52,7 +39,7 @@ class Call:
 
     @property
     def cost(self) -> float:
-        pin, pout, pread = _PRICES.get(self.model, (0.0, 0.0, 0.0))
+        pin, pout, pread = claude_models.price(self.model) or (0.0, 0.0, 0.0)
         usd = (self.input * pin + self.cache_read * pread
                + self.cache_write * pin * _CACHE_WRITE + self.output * pout) / 1e6
         return usd * (_BATCH if self.batch else 1.0)
@@ -97,6 +84,7 @@ class UsageTracker:
             "total_tokens": self.total_tokens,
             "cost_usd_estimate": round(sum(c.cost for c in self.calls), 4),
             "budget": self.budget,
+            "models": list(dict.fromkeys(c.model for c in self.calls)),
             "stages": stages,
         }
 
@@ -121,3 +109,14 @@ def use(t: UsageTracker) -> UsageTracker:
 
 def tracker() -> UsageTracker:
     return _current.get()
+
+
+@contextmanager
+def aside():
+    """An account of its own for calls that are not part of the current run."""
+    t = UsageTracker()
+    token = _current.set(t)
+    try:
+        yield t
+    finally:
+        _current.reset(token)

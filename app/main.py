@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from app.config import settings
 from app.models.schemas import SessionState
 from app.routers import health, clipper, report, setup as setup_router
+from app.services import claude_models
 from app.services.browser import BrowserManager
 from app.utils.logging import setup_logging, get_logger
 from app.utils.paths import app_dir, resource_path
@@ -82,7 +83,9 @@ async def lifespan(app: FastAPI):
         logger.info(f"Opening browser: {url}")
         webbrowser.open(url)
 
+    watcher = asyncio.create_task(claude_models.watch())
     yield
+    watcher.cancel()
     await browser_manager.stop()
     logger.info("Application stopped")
 

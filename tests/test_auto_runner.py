@@ -15,7 +15,7 @@ from app.config import settings
 from app.models.schemas import (ArticleInfo, ArticleRecommendation, ArticleWithContent,
                                 ClassificationCategory, ClassificationSubcategory,
                                 ClassifiedOutput, SessionStatus)
-from app.services import llm_usage
+from app.services import claude_models, llm_usage
 
 KST = ZoneInfo("Asia/Seoul")
 NOW = datetime(2026, 12, 17, 10, 10, tzinfo=KST)        # a Thursday
@@ -296,6 +296,16 @@ async def test_missed_days_extend_the_window_back_to_the_last_delivery(world):
     long_ago = datetime(2026, 11, 1, 10, 0, tzinfo=KST)
     d_from, _, note = runner.compute_window(NOW, long_ago)
     assert d_from == datetime(2026, 12, 12, 10, 0, tzinfo=KST) and "넘어" in note
+
+
+async def test_news_about_the_model_is_told_once(world):
+    news = "AI 모델을 새 버전으로 바꿨습니다: A → B"
+    claude_models._save({**claude_models._load(), "news": [news]})
+    await _go(dry_run=True)                                    # tells nobody, so it stays news
+    await _go(force=True)
+    assert news in world.sent[-1][1]
+    await _go(force=True)
+    assert news not in world.sent[-1][1]
 
 
 async def test_dry_run_builds_but_delivers_and_notifies_nothing(world):

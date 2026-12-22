@@ -101,10 +101,28 @@
                         </label>
                     </div>
                     <input type="text" id="model-custom" spellcheck="false" autocomplete="off" aria-label="모델 ID"
-                           placeholder="예: claude-sonnet-5-5"
+                           placeholder="예: {{ default_model }}"
                            value="{{ claude_model if claude_model not in known_models else '' }}"
                            {% if claude_model in known_models %}hidden{% endif %} style="margin-top: 12px;">
                 </div>
+
+                <div class="setting-row">
+                    <div class="setting-main">
+                        <div class="setting-name" id="auto-model-name">새 버전이 나오면 알아서 바꾸기</div>
+                        <div class="setting-desc">하루 한 번 같은 계열의 새 버전을 찾아 샘플 기사와 지난번 확정 기사로 시험해 봐요. 결과가 괜찮고 단가가 오르지 않을 때만 바꿔요. 끄면 지금 버전을 종료될 때까지 그대로 써요.</div>
+                    </div>
+                    <label class="switch"><input type="checkbox" id="auto-model" aria-labelledby="auto-model-name"{% if claude_auto_update %} checked{% endif %}></label>
+                </div>
+                {% if configured %}
+                <div class="field settings-only" id="model-status">
+                    <div class="result-line is-{{ {'ok': 'ok', 'warn': 'err', 'error': 'err'}.get(model_status.kind, 'busy') }}" role="status">{{ model_status.name }} · {{ model_status.text }}</div>
+                    <div class="row" style="margin-top: 12px;">
+                        <button type="button" class="btn btn-sm" data-check><span data-pxi="refresh"></span> 지금 확인</button>
+                        {% if model_status.newer %}<button type="button" class="btn btn-sm" data-use="{{ model_status.newer.id }}">새 버전({{ model_status.newer.name }}) 쓰기</button>{% endif %}
+                        {% if model_status.undo %}<button type="button" class="btn btn-sm btn-ghost" data-use="{{ model_status.undo.id }}" data-stay>이전 버전({{ model_status.undo.name }}) 쓰기</button>{% endif %}
+                    </div>
+                </div>
+                {% endif %}
 
                 <div class="row">
                     <button type="button" class="btn" id="btn-test"><span data-pxi="play"></span> 연결 테스트</button>
@@ -558,6 +576,7 @@
     /* ---- 1 · Claude ----------------------------------------------------- */
     const keyInput = document.getElementById('api-key');
     const customModel = document.getElementById('model-custom');
+    const autoModel = document.getElementById('auto-model');
     function chosenModel() {
         const r = document.querySelector('input[name="model"]:checked');
         if (!r) return '';
@@ -581,7 +600,7 @@
             return;
         }
         if (!MODEL_RE.test(model)) {
-            out.textContent = '모델 이름을 확인해 주세요 (예: claude-sonnet-5-5).'; out.className = 'result-line is-err';
+            out.textContent = '모델 이름을 확인해 주세요.'; out.className = 'result-line is-err';
             return;
         }
         busy(btn, true);
@@ -605,6 +624,29 @@
         }
     });
 
+    /* look for a newer version now, take one that was held back, or go back */
+    const modelStatus = document.getElementById('model-status');
+    if (modelStatus) modelStatus.addEventListener('click', async (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        const line = modelStatus.querySelector('.result-line');
+        const use = btn.dataset.use;
+        busy(btn, true);
+        line.className = 'result-line is-busy';
+        line.textContent = use ? '바꾸는 중…' : '새 버전을 찾는 중… 있으면 시험까지 1~2분 걸려요.';
+        clawdSay('think', { prop: 'lens' });
+        try {
+            if (use) await post('/api/setup', { CLAUDE_MODEL: use, ...('stay' in btn.dataset ? { CLAUDE_AUTO_UPDATE: false } : {}) });
+            else await post('/api/setup/models/check', {});
+            location.reload();
+        } catch (err) {
+            line.className = 'result-line is-err';
+            line.textContent = err.message;
+            busy(btn, false);
+            clawdSay('rest');
+        }
+    });
+
     async function save1(form) {
         const key = keyInput.value.trim();
         const model = chosenModel();
@@ -615,10 +657,10 @@
         }
         if (!MODEL_RE.test(model)) {
             if (!customModel.hidden) customModel.focus();
-            throw new Error('모델 이름 형식이 올바르지 않아요 (예: claude-sonnet-5-5).');
+            throw new Error('모델 이름 형식이 올바르지 않아요.');
         }
         keyInput.removeAttribute('aria-invalid');
-        await post('/api/setup', { ANTHROPIC_API_KEY: key, CLAUDE_MODEL: model });
+        await post('/api/setup', { ANTHROPIC_API_KEY: key, CLAUDE_MODEL: model, CLAUDE_AUTO_UPDATE: autoModel.checked });
         if (key) {
             state.configured = true;
             keyInput.value = '';

@@ -18,7 +18,8 @@ from email.message import EmailMessage
 from functools import lru_cache
 from pathlib import Path
 
-from app.config import MODEL_CHOICES, settings
+from app.config import settings
+from app.services import claude_models
 from app.utils.logging import get_logger
 from app.utils.paths import app_dir, is_frozen
 
@@ -126,11 +127,12 @@ def recent_problems(limit: int = PROBLEM_LINES) -> list[str]:
 
 
 def _app_lines() -> list[str]:
-    names = {mid: label for mid, label, _ in MODEL_CHOICES}
+    model = claude_models.active()
     lines = [
         f"버전: {version()}",
         f"PC: {platform.platform()} · Python {platform.python_version()}",
-        f"모델: {names.get(settings.CLAUDE_MODEL, settings.CLAUDE_MODEL)} ({settings.CLAUDE_MODEL})",
+        f"모델: {claude_models.name(model)} ({model}) · "
+        f"새 버전 {'자동으로 바꾸기' if settings.CLAUDE_AUTO_UPDATE else '직접 바꾸기'}",
         "추천 기사 수: " + (f"약 {settings.AUTO_MAX_COUNT}건" if settings.AUTO_MAX_COUNT else "AI가 정하기"),
         f"자동 실행: 평일 {settings.AUTO_RUN_TIME} · 방식 {settings.AUTO_MODE}",
         f"더벨 계정: {'입력됨' if settings.THEBELL_ID else '없음 (브라우저에서 로그인)'}"

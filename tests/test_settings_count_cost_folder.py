@@ -8,9 +8,9 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.auto import gates
-from app.config import Settings, settings
+from app.config import DEFAULT_CLAUDE_MODEL, Settings, settings
 from app.routers import setup as setup_router
-from app.services import cost_estimate, folder_picker
+from app.services import claude_models, cost_estimate, folder_picker
 
 
 @pytest.fixture
@@ -61,7 +61,7 @@ def test_the_settings_page_shows_the_count_and_the_estimate(env, monkeypatch):
     assert 'name="count-mode" value="fixed" checked' in html
     assert 'id="cost-main"' in html and "한 달" in html
     # every model card says what it costs
-    assert html.count('class="choice-cost" data-cost-for="claude-') == 4
+    assert html.count('class="choice-cost" data-cost-for="claude-') == len(claude_models.LINES)
 
 
 def test_a_chosen_count_widens_the_selection_gate(monkeypatch):
@@ -77,26 +77,26 @@ def test_a_chosen_count_widens_the_selection_gate(monkeypatch):
 def test_estimates_follow_model_prices(env, monkeypatch):
     monkeypatch.setattr(settings, "RECOMMEND_MODEL", "")
     monkeypatch.setattr(settings, "LLM_USE_BATCH", False)
-    o = cost_estimate.overview(0, "claude-sonnet-5-5")
-    m = o["models"]
-    assert m["claude-opus-5-5"]["run_usd"] == pytest.approx(2 * m["claude-sonnet-5-5"]["run_usd"], rel=1e-3)
-    assert m["claude-haiku-5-5"]["run_usd"] < m["claude-sonnet-5-5"]["run_usd"] / 10
-    s = m["claude-sonnet-5-5"]
+    monkeypatch.setattr(settings, "CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL)
+    o = cost_estimate.overview(0)
+    s, opus, haiku = o["models"].values()
+    assert opus["run_usd"] == pytest.approx(2 * s["run_usd"], rel=1e-3)
+    assert haiku["run_usd"] < s["run_usd"] / 10
     assert s["month_krw"] == pytest.approx(s["day_krw"] * 21, abs=21)
-    assert o["current"]["id"] == "claude-sonnet-5-5" and o["runs"] == 0
+    assert o["current"] == s and s["id"] == DEFAULT_CLAUDE_MODEL and o["runs"] == 0
     # a plausible order of magnitude for a weekday of clipping
     assert 0.1 < s["run_usd"] < 2.0
 
 
 def test_more_picks_cost_more_and_batches_halve_the_triage(env, monkeypatch):
     monkeypatch.setattr(settings, "RECOMMEND_MODEL", "")
-    few = cost_estimate.overview(20)["models"]["claude-sonnet-5-5"]["run_usd"]
-    many = cost_estimate.overview(120)["models"]["claude-sonnet-5-5"]["run_usd"]
-    assert many > few
+    monkeypatch.setattr(settings, "CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL)
+    usd = lambda count: cost_estimate.overview(count)["current"]["run_usd"]     # noqa: E731
+    assert usd(120) > usd(20)
     monkeypatch.setattr(settings, "LLM_USE_BATCH", False)
-    full = cost_estimate.overview(40)["models"]["claude-sonnet-5-5"]["run_usd"]
+    full = usd(40)
     monkeypatch.setattr(settings, "LLM_USE_BATCH", True)
-    assert cost_estimate.overview(40)["models"]["claude-sonnet-5-5"]["run_usd"] < full
+    assert usd(40) < full
 
 
 def test_an_unknown_model_says_so(env):
