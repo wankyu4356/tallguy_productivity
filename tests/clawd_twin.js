@@ -23,7 +23,7 @@ function picture(view) {
   return rows.map((r) => r.join('')).join('\n');
 }
 
-const out = { acts: {}, needs: {}, lines: [], days: {} };
+const out = { acts: {}, lines: [], days: {} };
 for (const group of ['acts', 'enter', 'leave']) {
   for (const [name, act] of Object.entries(C.PLAYS[group])) {
     const a = new C.Actor({ random: dice(seed) }), said = [], seen = [];

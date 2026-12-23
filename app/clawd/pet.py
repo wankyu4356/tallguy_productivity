@@ -338,6 +338,14 @@ class Pet:
         self._rest = ms
         self.actor.ended = self.actor.now
 
+    def _off(self, ms: float) -> None:
+        """Asked to go: whatever he is doing can wait. A wave, and off."""
+        self.todo.clear()
+        self.waiting = self.job = None
+        if self.state == "free" and not self._pressed:
+            self._play("wave")
+        self.todo += [lambda: self._linger(ms), self.leave]
+
     def leave(self, how: str = "") -> None:
         """Away with him: a different way than last time."""
         if self.state in ("out", "gone"):
@@ -938,16 +946,12 @@ class Pet:
                 self.remember(sent_home=self.job["run"])
             self.visit = False
             self.say("@go away", important=True)
-            self.todo.clear()
-            self.todo += [lambda: self._linger(900), self.leave]
-            self.waiting = self.job = None
+            self._off(700)
         elif what == "never":
             self.prefs["desktop"] = self.visit = False
             self.remember(desktop=False)
             self.say("@never", important=True, ms=4200)
-            self.todo.clear()
-            self.todo += [lambda: self._linger(3300), self.leave]
-            self.waiting = self.job = None
+            self._off(2600)
         elif what == "open":
             self._open(self.url)
         elif what == "status":

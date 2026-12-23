@@ -297,10 +297,10 @@
     }
 
     _live() {
-      const rested = this.actor.now - this.actor.ended >= this._rest;
-      if (this.todo.length) {
-        if (rested || this._rest < 600) { this._rest = 250; this.todo.shift()(); }
-      } else if (rested) {
+      const since = this.actor.now - this.actor.ended;
+      if (this.todo.length) {                       // what comes next does not wait for a long rest
+        if (since >= Math.min(this._rest, 600)) { this._rest = 250; this.todo.shift()(); }
+      } else if (since >= this._rest) {
         this._next();
       } else {
         this._idle();

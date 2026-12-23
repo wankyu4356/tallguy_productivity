@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The app's whole life on a real Windows, as the workflow in
 .github/workflows/windows.yml plays it: installed into a folder with Korean
-and a space in its name, started, its daily run turned on and started by the
-Task Scheduler, updated, an update that fails, replaced while it is open,
-removed.
+and a space in its name, started, Clawd called out onto the desktop and carried
+about by the mouse, the daily run turned on and started by the Task Scheduler,
+updated, an update that fails, replaced while it is open, removed.
 
     python tools/windows_check.py build     the installer, and two later ones made up for this
     python tools/windows_check.py try       play it through; screenshots land in build/check/shots
@@ -35,6 +35,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from app.auto.schedule import TASK_CHECK, TASK_RUN, _as_printed  # noqa: E402
+from app.clawd import art  # noqa: E402
 from app.config import SECRET_FIELDS  # noqa: E402
 from app.version import VERSION  # noqa: E402
 from tools import licenses  # noqa: E402
@@ -317,6 +318,30 @@ class Screen:
     def type(self, field, text: str) -> None:
         self.u.SendMessageW(field, 0x000C, None, text)          # WM_SETTEXT
 
+    def rect(self, window) -> tuple[int, int, int, int]:
+        r = (ctypes.c_long * 4)()
+        self.u.GetWindowRect(ctypes.c_void_p(window), ctypes.byref(r))
+        return tuple(r)
+
+    def mouse(self, x: float, y: float, *buttons: int) -> None:
+        """The real mouse: there, and then these buttons down or up."""
+        self.u.SetCursorPos(round(x), round(y))
+        self.u.mouse_event(1, 0, 0, 0, 0)
+        for flag in buttons:
+            time.sleep(0.06)
+            self.u.mouse_event(flag, 0, 0, 0, 0)
+
+    def film(self, name: str, seconds: float) -> None:
+        """Everything that happens on the screen for that long, as a GIF."""
+        from PIL import ImageGrab
+        frames, end = [], time.time() + seconds
+        while time.time() < end:
+            began = time.time()
+            frames.append(ImageGrab.grab().convert("P", palette=1, colors=128))
+            time.sleep(max(0.0, 0.1 - (time.time() - began)))
+        frames[0].save(SHOTS / f"{name}.gif", save_all=True, append_images=frames[1:],
+                       duration=round(seconds * 1000 / len(frames)), loop=0)
+
     def words(self, window) -> str:
         return " | ".join(t for t in (self.text(w) for w in self.windows(window)) if t)
 
@@ -328,9 +353,7 @@ class Screen:
         if window:
             self.u.SetForegroundWindow(window)
             time.sleep(0.3)
-            r = (ctypes.c_long * 4)()
-            self.u.GetWindowRect(ctypes.c_void_p(window), ctypes.byref(r))
-            box = tuple(r)
+            box = self.rect(window)
         try:
             ImageGrab.grab(box, all_screens=True).save(SHOTS / f"{name}.png")
         except OSError as e:
@@ -398,6 +421,113 @@ def first_start() -> None:
     ok("the licences can be read in it", status == 200 and "pystray" in str(notice) and "/licenses" in app.call("/setup")[1], status)
 
 
+def desktop_clawd() -> None:
+    """Called out, carried about by the real mouse, at work, and gone again."""
+    step("Clawd on the desktop")
+    screen, state = Screen(), HOME / "state"
+    screen.u.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 3)    # animations on, as on people's PCs
+
+    def him(seconds: float = 0.0):
+        return screen.find("Clawd0", seconds=seconds)
+
+    def at() -> tuple[float, float, float]:
+        """His middle, his feet, and how big he is."""
+        left, top, right, _ = screen.rect(him())
+        px = (right - left) / art.W
+        return left + (art.BX + art.BODY_W / 2) * px, top + (art.BY + art.BODY_H) * px, px
+
+    def settled() -> tuple[float, float, float]:
+        """Where he is once he has come to rest on his feet."""
+        def low():
+            y = at()[1]
+            time.sleep(0.25)
+            return abs(at()[1] - y) < 1
+        time.sleep(0.4)
+        until(lambda: low() and low(), 15, 0.05)
+        return at()
+
+    def carry(x: float, y: float) -> tuple[float, float, float]:
+        """Taken by the body, up to there; still in the hand."""
+        x0, feet, px = at()
+        y0 = feet - 5 * px
+        screen.mouse(x0, y0, 2)                                         # left button down
+        for i in range(1, 16):
+            screen.mouse(x0 + (x - x0) * i / 15, y0 + (y - y0) * i / 15)
+            time.sleep(0.03)
+        time.sleep(0.4)
+        return at()
+
+    status, view = app.call("/api/clawd")
+    ok("he could come, and has not yet", view.get("possible") and not view["out"] and not him(), view)
+    began = time.time()
+    status, view = app.call("/api/clawd/call", {})
+    ok("he comes when he is called", view.get("out") and him(25), (view, processes(), tail()))
+    print(f"        after {time.time() - began:.1f} s")
+    screen.film("clawd_1_comes", 9)
+    ok("as a program of his own, without a window in the taskbar", len(processes()) == 2, processes())
+    bottom = settled()[1]
+
+    held = carry(300, 300)
+    ok("he hangs on the mouse that took him", abs(held[0] - 300) < 40 and abs(held[1] - 300) < 90, held)
+    screen.picture("clawd_2_carried")
+    screen.mouse(300, 300, 4)                                           # and up
+    x, y, _ = settled()
+    ok("put down, he stands there", abs(x - 300) < 160 and abs(y - bottom) < 3, (x, y, bottom))
+
+    paper = subprocess.Popen([sys.executable, "-c", "import ctypes; ctypes.windll.user32.MessageBoxW(0, 'x', '보고서', 0x40000)"])
+    window = screen.find("#32770", "보고서", 20)
+    screen.u.SetWindowPos(ctypes.c_void_p(window), None, 380, 420, 430, 190, 0x0014)
+    top = screen.rect(window)[1]
+    carry(600, top - 90)
+    screen.mouse(600, top - 90, 4)
+    x, y, _ = settled()
+    ok("he can stand on a window", abs(y - top) < 4, (x, y, screen.rect(window)))
+    screen.picture("clawd_3_on_a_window")
+    for i in range(1, 13):
+        screen.u.SetWindowPos(ctypes.c_void_p(window), None, 380 - i * 8, 420 + i * 6, 0, 0, 0x0015)
+        time.sleep(0.04)
+    time.sleep(0.5)
+    ok("and rides along when it is moved", abs(at()[1] - screen.rect(window)[1]) < 4, (at(), screen.rect(window)))
+    paper.kill()
+    ok("when it closes he is back on the ground", abs(settled()[1] - bottom) < 3, (at(), bottom))
+
+    x, y, px = at()
+    screen.mouse(x, y - 5 * px, 8, 16)                                  # the right button
+    ok("he has a menu", screen.find("#32768", seconds=6), shown(screen))
+    screen.picture("clawd_4_menu")
+    screen.u.keybd_event(0x1B, 0, 0, 0)                                 # Esc
+    screen.u.keybd_event(0x1B, 0, 2, 0)
+    until(lambda: not screen.find("#32768", seconds=0), 5)
+    status, view = app.call("/api/clawd/call", {"home": True})
+    screen.film("clawd_5_goes", 7)
+    ok("sent home, he goes", until(lambda: not him() and len(processes()) == 1, 20), processes())
+
+    # A run that only looks like one: the notes an unattended run leaves.
+    def note(name: str, content: dict) -> None:
+        (state / "note.tmp").write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
+        until(lambda: os.replace(state / "note.tmp", state / name) is None, 3, 0.05)
+
+    note("auto.lock", {"pid": os.getpid(), "started": time.time()})
+    note("progress.json", {"pid": os.getpid(), "stage": "crawl", "label": "", "detail": "Deal - 인수", "percent": 20})
+    ok("he comes by himself when there is work", him(25), (processes(), tail()))
+    screen.film("clawd_6_works", 12)
+    note("progress.json", {"pid": os.getpid(), "stage": "classify", "label": "", "detail": "", "percent": 88})
+    screen.film("clawd_7_sorts", 6)
+    note("last_run.json", {"status": "delivered", "finished": now().astimezone().isoformat(), "counts": {"fetched": 14}})
+    (state / "auto.lock").unlink()
+    (state / "progress.json").unlink()
+    screen.film("clawd_8_done", 14)
+    ok("and goes when it is done", until(lambda: not him() and len(processes()) == 1, 30), processes())
+    (state / "last_run.json").unlink()
+
+    app.call("/api/clawd/call", {})
+    ok("out once more", him(25), processes())
+    ok("when the app closes he leaves with it", app.quit() == 0 and until(lambda: not processes(), 20), processes())
+    said = "\n".join(p.read_text("utf-8", "replace")[-1500:] for p in (HOME / "logs").glob("clawd*.log"))
+    ok("nothing went wrong with him", not said.strip(), said)
+    ok("the app is back", app.open("--background"), tail())
+
+
 def batch_files() -> None:
     """From a folder of their own they have to find the installed app."""
     step("the batch files for the daily run")
@@ -432,6 +562,10 @@ def daily_run() -> None:
     result = until(lambda: read(HOME / "state" / "last_run.json"), (at - now()).total_seconds() + 90, 2) or {}
     ok("the run started by itself at the set time", result, output("schtasks", "/Query", "/TN", TASK_RUN, "/V", "/FO", "LIST"))
     print("        " + json.dumps(result, ensure_ascii=False)[:700])
+    screen = Screen()
+    if ok("Clawd came out to say how it went", screen.find("Clawd0", seconds=25), processes()):
+        time.sleep(4)
+        screen.picture("clawd_9_failed")
     # The site itself is out of reach here as well (see prepare), and it may say so.
     reasons = " · ".join(result.get("reasons", []))
     ok("it got as far as the missing thebell account, with the settings it was given",
@@ -496,6 +630,8 @@ def updates() -> None:
     data = keep_an_eye_on_data()
 
     Releases.offers = [LATER]
+    app.call("/api/clawd/call", {})                 # he is made of the same files
+    ok("Clawd is out", until(lambda: len(processes()) == 2, 20), processes())
     after = update_to(LATER, before)
     ok("the new version runs", after.get("version") == LATER and after.get("pid") != before.get("pid"), after or tail())
     ok("where the open pages look for it", read(HOME / "state" / "instance.json")["port"] == port)
@@ -557,6 +693,8 @@ def keep_an_eye_on_data():
 def replaced_by_hand() -> None:
     step("running the installer over the open app")
     ok("the app is open", app.ping().get("version") == LATER)
+    app.call("/api/clawd/call", {})
+    ok("and Clawd is out", until(lambda: len(processes()) == 2, 20), processes())
     code = run(setup(VERSION), *SILENT, f"/DIR={HOME}", f"/LOG={LOGS / 'over_open.txt'}")
     ok("it is closed and replaced", code == 0 and not processes(), (code, processes()))
     ping = app.open("--background")
@@ -576,6 +714,8 @@ def removed() -> None:
     step("removing it, without questions")
     uninstaller = next(HOME.glob("unins*.exe"))
     ping = app.open("--background")
+    app.call("/api/clawd/call", {})
+    until(lambda: len(processes()) == 2, 20)
     code = run(uninstaller, *SILENT, f"/LOG={LOGS / 'uninstall.txt'}")
     until(lambda: not uninstaller.exists(), 40)
     ok("the open app is closed", ping and not processes(), (code, processes()))
@@ -739,7 +879,7 @@ def main() -> int:
         return 2
     what = sys.argv[1:] or ["build", "try", "guest"]
     parts = {"build": [build], "guest": [prepare, guest],
-             "try": [prepare, install, first_start, batch_files, daily_run, updates, replaced_by_hand, removed, by_hand]}
+             "try": [prepare, install, first_start, desktop_clawd, batch_files, daily_run, updates, replaced_by_hand, removed, by_hand]}
     only = [w for w in what if w not in parts]          # single steps, by name
     for part in [f for w in what if w in parts for f in parts[w]] + [globals()[w] for w in only]:
         try:

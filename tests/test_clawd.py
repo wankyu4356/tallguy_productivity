@@ -380,6 +380,16 @@ def test_sent_home_he_stays_there_for_that_job():
     assert c.live(20, lambda: c.state == "gone") and c.kept["desktop"] is False
 
 
+@pytest.mark.parametrize("doing", ["nap", "coffee", "juggle", "uke"])
+def test_sent_home_he_drops_what_he_is_doing(doing):
+    c = Clawd().out(visit=True)
+    c.do(f"snack:{doing}" if doing in life.SNACKS else f"play:{doing}")
+    c.live(1)
+    assert c.state == "free" and c.actor.busy
+    c.do("go")
+    assert c.live(4, lambda: c.state in ("out", "gone"))
+
+
 def test_everything_in_his_menu_works():
     c = Clawd().out(visit=True)
     for command in ("status", "quiet", "quiet", "size:l", "size:s", *(f"snack:{s}" for s in life.SNACKS), *(f"play:{g}" for g in life.GAMES),

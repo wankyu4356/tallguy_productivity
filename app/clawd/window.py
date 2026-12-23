@@ -77,7 +77,7 @@ user32 = _bind("user32", {
     "SetTimer": (ctypes.c_size_t, w.HWND, ctypes.c_size_t, w.UINT, w.LPVOID),
     "SetCapture": (w.HWND, w.HWND), "ReleaseCapture": (w.BOOL,),
     "GetCursorPos": (w.BOOL, P(w.POINT)), "SetCursor": (w.HANDLE, w.HANDLE), "LoadCursorW": (w.HANDLE, w.HINSTANCE, w.LPVOID),
-    "GetDoubleClickTime": (w.UINT,),
+    "GetDoubleClickTime": (w.UINT,), "GetAsyncKeyState": (ctypes.c_short, ctypes.c_int), "GetSystemMetrics": (ctypes.c_int, ctypes.c_int),
     "MonitorFromPoint": (w.HANDLE, w.POINT, w.DWORD), "GetMonitorInfoW": (w.BOOL, w.HANDLE, P(MONITORINFO)),
     "EnumWindows": (w.BOOL, ENUMPROC, w.LPARAM), "IsWindow": (w.BOOL, w.HWND), "IsWindowVisible": (w.BOOL, w.HWND),
     "IsIconic": (w.BOOL, w.HWND), "GetWindowRect": (w.BOOL, w.HWND, P(w.RECT)),
@@ -342,6 +342,7 @@ class Stage:
         self._looked = self._checked = -9.0
         self._away = False
         self._down = False
+        self._firm = 0.0                    # when the button was last known to be down
         self._been = False                  # has been out at all
         self._shown = self._said = None
         self._reach = 0.0
@@ -371,7 +372,7 @@ class Stage:
             if self._down and time.perf_counter() - self._last > 0.012:
                 self._beat()                # at the hand, not a step behind it
         elif message == 0x0201:                             # WM_LBUTTONDOWN
-            self._down = True
+            self._down, self._firm = True, 0.0
             user32.SetCapture(self.him.handle)
             self.pet.press(*self.world.cursor())
         elif message in (0x0202, 0x0215):                   # WM_LBUTTONUP, WM_CAPTURECHANGED
@@ -397,6 +398,15 @@ class Stage:
             return None
         return 0
 
+    def _in_hand(self, now: float) -> None:
+        """He goes where the hand goes, also over a window that keeps the mouse
+        to itself, and is let go even when nobody tells him that it was done."""
+        self.pet.drag(*self.world.cursor())
+        if user32.GetAsyncKeyState(2 if user32.GetSystemMetrics(23) else 1) < 0:       # 23: the buttons are swapped
+            self._firm = now
+        elif self._firm and now - self._firm > 0.25:
+            self._on(0x0202, 0)
+
     # a moment -----------------------------------------------------------------------
     def _beat(self) -> None:
         now = time.perf_counter()
@@ -418,6 +428,8 @@ class Stage:
             self.him.hide()
             self.words.hide()
             return
+        if self._down:
+            self._in_hand(now)
         self._fit()
         pet.tick(passed)
         if pet.state == "gone":
