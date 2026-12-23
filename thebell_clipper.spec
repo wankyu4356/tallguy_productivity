@@ -48,6 +48,7 @@ hiddenimports = [
     # can never ship without it.
     "app.auto.cli", "app.auto.runner", "app.auto.state", "app.auto.gates",
     "app.auto.notify", "app.auto.deliver", "app.auto.preflight", "app.auto.schedule",
+    "app.auto.daily", "app.routers.auto", "app.utils.local_only", "app.utils.procs",
     "app.utils.secrets", "app.services.outputs", "app.services.learned",
     "app.services.eval_store", "app.services.llm_usage", "app.services.prompts",
     # Tray app (background run, first-run setup).

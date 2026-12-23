@@ -121,3 +121,46 @@ def test_the_thebell_probe_survives_no_network(monkeypatch):
     monkeypatch.setattr(crawler, "check_login_contract", down)
     r = TestClient(main.app).post("/api/check/thebell").json()
     assert r["ok"] is False and "접속하지 못했어요" in r["message"]
+
+
+@pytest.fixture
+def on(pc, monkeypatch):
+    """Everything filled in and the daily run switched on."""
+    from app.auto import schedule
+    monkeypatch.setattr(settings, "STATE_DIR", pc / "state")
+    for name in ("ANTHROPIC_API_KEY", "THEBELL_ID", "THEBELL_PW"):
+        monkeypatch.setattr(settings, name, "x")
+    monkeypatch.setattr(schedule, "available", lambda: True)
+    monkeypatch.setattr(schedule, "last_result", lambda name=None: 0)
+    monkeypatch.setattr(schedule, "_registered_target", lambda name=None: pc)
+    schedule._save(enabled=True, armed_at="2026-12-01T09:00:00+09:00", error="")
+    return monkeypatch
+
+
+def _schedule_row():
+    return _rows(checkup.run())["schedule"]
+
+
+def test_the_daily_run_is_reported_as_it_is(on):
+    from app.auto import schedule
+    row = _schedule_row()
+    assert row["status"] == "ok" and row["detail"].startswith("다음 실행: ")
+    on.setattr(schedule, "last_result", lambda name=None: 0x80070002)
+    assert _schedule_row()["status"] == "warn" and "실행 파일을 찾지 못했어요" in _schedule_row()["detail"]
+    schedule._save(error="이 PC의 보안 정책이 작업 등록을 막았어요")
+    assert "앱이 직접 시각을 지켜요" in _schedule_row()["detail"]
+    on.setattr(settings, "THEBELL_PW", "")
+    row = _schedule_row()
+    assert row["status"] == "error" and "비밀번호" in row["fix"] and row["href"] == "/setup#step-2"
+    schedule._save(enabled=False)
+    assert _schedule_row()["status"] == "info" and "스위치를 켜야" in _schedule_row()["fix"]
+
+
+def test_the_bug_report_says_who_keeps_the_time(on):
+    from app.auto import schedule
+    from app.services import bug_report
+    assert "작업 스케줄러" in bug_report._schedule_words()
+    schedule._save(error="막힘")
+    assert "앱이 직접 (막힘)" in bug_report._schedule_words()
+    schedule._save(enabled=False)
+    assert bug_report._schedule_words().startswith("꺼짐")

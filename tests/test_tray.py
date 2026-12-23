@@ -1,6 +1,7 @@
 """The tray icon: Clawd's frames, and what the icon says about running work."""
 import io
 import os
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -113,3 +114,66 @@ def test_quitting_during_a_job_asks_first(icon, monkeypatch):
     monkeypatch.setattr(console, "message_box", lambda *a, **k: True)
     t._quit()
     assert quit_calls == [1]
+
+
+# --- the daily unattended run, which is another process ----------------------------------
+def _ended(status, minutes_ago=1, **more):
+    at = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    return {"status": status, "finished": at.isoformat(), "counts": {"fetched": 32}, **more}
+
+
+@pytest.fixture
+def daily(icon, monkeypatch, tmp_path):
+    """The icon, with the unattended run scripted: daily.now = what is true about it."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "STATE_DIR", tmp_path)
+    t, _, sent = icon
+    box = SimpleNamespace(now={}, tray=t, sent=sent)
+    t._daily = lambda: box.now
+    return box
+
+
+def test_an_unattended_run_shows_on_the_icon_and_is_announced_once(daily):
+    t = daily.tray
+    daily.now = {"running": {"label": "기사 목록을 모으는 중", "percent": 23}, "next": "내일(목) 10:10"}
+    t.poll_daily(); t.poll(0)
+    assert t._status == "자동 클리핑 · 기사 목록을 모으는 중 23%" and t._frame == ("walk1", None)
+    assert t._next == "내일(목) 10:10" and daily.sent == []
+
+    daily.now = {"last": _ended("delivered"), "next": "내일(목) 10:10"}
+    t.poll_daily(); t.poll_daily(); t.poll(1)
+    assert daily.sent == [("오늘 자동 클리핑을 마쳤어요", "기사 32건을 정리했어요. 눌러서 확인해 보세요.")]
+    assert t._frame == ("happy", "done") and t._focus == "/"
+
+
+def test_a_failed_unattended_run_says_why(daily):
+    daily.now = {"last": _ended("failed", reasons=["더벨 로그인 실패 — 비밀번호"])}
+    daily.tray.poll_daily()
+    assert daily.sent == [("자동 클리핑을 끝내지 못했어요", "더벨 로그인 실패 — 비밀번호")]
+    assert daily.tray._badge == "error"
+
+
+def test_retries_are_announced_once(daily):
+    t = daily.tray
+    daily.now = {"last": _ended("failed", minutes_ago=3, reasons=["더벨 접속: 끊김"]), "retry": "10:26"}
+    t.poll_daily()
+    assert daily.sent == [("자동 클리핑을 끝내지 못했어요", "더벨 접속: 끊김\n10:26쯤 다시 해볼게요.")]
+    daily.now = {"last": _ended("failed", minutes_ago=2, reasons=["더벨 접속: 끊김"], repeated=True),
+                 "retry": "10:41"}
+    t.poll_daily()
+    assert len(daily.sent) == 1                    # still trying: nothing new to say
+    daily.now = {"last": _ended("failed", minutes_ago=1, reasons=["더벨 접속: 끊김"], repeated=True)}
+    t.poll_daily()
+    assert len(daily.sent) == 2                    # given up
+
+
+def test_old_results_are_not_announced(daily):
+    daily.now = {"last": _ended("delivered", minutes_ago=200)}
+    daily.tray.poll_daily()                       # first look, e.g. right after an update
+    assert daily.sent == []
+    daily.now = {"last": _ended("failed", minutes_ago=60 * 20)}
+    daily.tray.poll_daily()                       # yesterday's, seen this morning
+    assert daily.sent == []
+    daily.now = {"last": _ended("skipped")}
+    daily.tray.poll_daily()
+    assert daily.sent == [] and daily.tray._badge is None

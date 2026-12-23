@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import time
 from pathlib import Path
 
 from app.auto import deliver, notify, state
@@ -14,6 +15,7 @@ from app.utils.logging import get_logger
 logger = get_logger(__name__)
 
 MIN_FREE_MB = 500
+NETWORK_WAIT = 300.0
 
 
 def _key_fingerprint(key: str) -> str:
@@ -41,7 +43,7 @@ def run() -> list[Gate]:
                           else f"쓸 수 없습니다: {settings.DELIVERY_DIR} (결과는 보관 폴더에 남습니다)",
                           blocking=False))
     gates.append(Gate("알림 채널", bool(notify.configured()),
-                      ", ".join(notify.configured()) or "설정 없음 — 실패해도 알림이 가지 않습니다",
+                      ", ".join(notify.configured()) or "설정 없음 — 결과는 트레이와 앱 첫 화면에서만 알려 드립니다",
                       blocking=False))
 
     # The device check. A key file uploaded on the setup page answers it by
@@ -87,5 +89,22 @@ def run() -> list[Gate]:
                           "로그인 화면 구성이 바뀌었습니다 (없어진 항목: " + ", ".join(missing) + ")",
                           blocking=False))
     except Exception as e:
-        gates.append(Gate("더벨 접속", False, f"로그인 페이지에 접속하지 못했습니다: {e}"))
+        gates.append(Gate("더벨 접속", False, f"로그인 페이지에 접속하지 못했습니다: {e}", passing=True))
     return gates
+
+
+def wait_for_network(limit: float = NETWORK_WAIT, pause: float = 15.0) -> bool:
+    """Just after waking up or signing in, the PC is often not online yet.
+    Give it a few minutes instead of failing the day's run on that."""
+    from app.services import crawler
+
+    deadline = time.time() + limit
+    while True:
+        try:
+            crawler.check_login_contract()
+            return True
+        except Exception as e:
+            if time.time() + pause > deadline:
+                return False                    # run() says what is wrong
+            logger.info(f"[자동] 더벨에 아직 닿지 않아 {pause:.0f}초 뒤 다시 확인합니다 | {str(e)[:100]}")
+            time.sleep(pause)

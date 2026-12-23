@@ -3,13 +3,18 @@
 Clawd sits in the notification area. Click him to open the clipper; he walks
 while a job runs and wears a coloured dot when something needs you. Closing
 the browser tab no longer stops anything — 종료 in his menu does.
+
+He also tells how the daily unattended run went. That one is a process of its
+own, so he reads what it leaves in state/ (app/auto/state.py).
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
 import webbrowser
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -113,6 +118,12 @@ _NOTICES = {
     "done": ("클리핑 완료!", "PDF·DOCX·ZIP 파일이 준비됐어요.", "/result/{id}", "done"),
     "error": ("문제가 생겼어요", "{error}", "/progress/{id}", "error"),
 }
+# The same for the daily run, by how it ended.
+_RUN_NOTICES = {
+    "delivered": ("오늘 자동 클리핑을 마쳤어요", "기사 {count}건을 정리했어요. 눌러서 확인해 보세요.", "done"),
+    "held": ("자동 클리핑을 확인해 주세요", "검수를 기다리고 있어요: {reason}", "attention"),
+    "failed": ("자동 클리핑을 끝내지 못했어요", "{reason}", "error"),
+}
 _ACTIVE_LABEL = {"crawling": "기사 수집", "recommending": "AI 추천",
                  "generating": "클리핑 생성", "finalizing": "파일 만들기"}
 
@@ -130,13 +141,17 @@ class Tray:
     """Owns the pystray icon. Build and run it on the main thread."""
 
     def __init__(self, base_url: str, on_quit: Callable[[], None],
-                 sessions: Callable[[], dict] | None = None):
+                 sessions: Callable[[], dict] | None = None,
+                 daily: Callable[[], dict] | None = None):
         import pystray
 
         self._pystray = pystray
         self.base_url = base_url.rstrip("/")
         self._on_quit = on_quit
         self._sessions = sessions or _app_sessions
+        self._daily = daily or _daily_run
+        self._run: dict | None = None       # the unattended run going on now
+        self._next = ""                     # when the next one is, in words
         self._focus = "/"
         self._badge: str | None = None
         self._status = "대기 중"
@@ -153,6 +168,8 @@ class Tray:
         items = [
             P.MenuItem("클리퍼 열기", self._open, default=True),
             P.MenuItem(lambda item: f"상태: {self._status}", None, enabled=False),
+            P.MenuItem(lambda item: f"다음 자동 클리핑: {self._next}", None, enabled=False,
+                       visible=lambda item: bool(self._next)),
             P.Menu.SEPARATOR,
             P.MenuItem("앱 폴더 열기", self._open_app_dir),
             P.MenuItem("로그 폴더 열기", self._open_logs),
@@ -256,6 +273,10 @@ class Tray:
             pct = s.progress.percent
             status = f"{label} {pct}%" if pct else label
             self._show_frame("walk1" if tick % 2 == 0 else "walk2", None)
+        elif self._run:
+            pct = self._run["percent"]
+            status = f"자동 클리핑 · {self._run['label']}" + (f" {pct}%" if pct else "")
+            self._show_frame("walk1" if tick % 2 == 0 else "walk2", None)
         else:
             status = {"done": "완료 — 결과를 확인해 주세요",
                       "attention": "확인할 내용이 있어요",
@@ -267,10 +288,41 @@ class Tray:
             self.icon.title = title[:120]
             self.icon.update_menu()
 
+    def poll_daily(self) -> None:
+        """Look at the unattended run once: under way, or newly finished?"""
+        seen = self._daily()
+        self._run, last = seen.get("running"), seen.get("last") or {}
+        if seen.get("next", "") != self._next:
+            self._next = seen.get("next", "")
+            self.icon.update_menu()
+        finished, told = last.get("finished", ""), _remembered("told_run")
+        if self._run or not finished or finished == told:
+            return
+        _remember(told_run=finished)
+        # Another day's result is no longer news; nor, on the first look after
+        # an update, is one from hours ago.
+        notice = _RUN_NOTICES.get(last.get("status", ""))
+        ago = datetime.now(timezone.utc) - datetime.fromisoformat(finished)
+        if not notice or ago > (timedelta(hours=12) if told is not None else timedelta(minutes=30)):
+            return
+        title, message, self._badge = notice
+        self._focus = "/"
+        again = seen.get("retry", "")
+        if again and last.get("repeated"):
+            return                          # said so after the first failure
+        self.notify(title, message.format(count=(last.get("counts") or {}).get("fetched", 0),
+                                          reason=(last.get("reasons") or ["앱에서 확인해 주세요."])[0][:150])
+                    + (f"\n{again}쯤 다시 해볼게요." if again else ""))
+
     def _watch(self) -> None:
         tick = 0
         while not self._stop.wait(0.5):
             tick += 1
+            if tick % 4 == 1:
+                try:
+                    self.poll_daily()
+                except Exception as e:
+                    logger.debug(f"자동 실행 상태 확인 실패: {e}")
             try:
                 self.poll(tick)
             except Exception as e:
@@ -280,3 +332,49 @@ class Tray:
 def _app_sessions() -> dict:
     from app.main import sessions
     return sessions
+
+
+def _daily_run() -> dict:
+    """The unattended run going on now, how the last one ended, when it will be
+    tried again and when the next one is."""
+    from app.auto import daily, state
+    now = datetime.now(daily.KST)
+    coming, again = daily.next_run(now), daily.retry_at(now)
+    return {"running": daily.running(), "last": state.read_status(),
+            "retry": f"{again:%H:%M}" if again else "",
+            "next": daily.day_words(coming, now) if coming else ""}
+
+
+# --- small things to remember between starts (state/ui.json) -------------------------
+def _ui_file() -> Path:
+    from app.config import settings
+    return Path(settings.STATE_DIR) / "ui.json"
+
+
+def _ui_flags() -> dict:
+    try:
+        data = json.loads(_ui_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _remembered(key: str):
+    return _ui_flags().get(key)
+
+
+def _remember(**values) -> None:
+    path = _ui_file()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**_ui_flags(), **values}, ensure_ascii=False), encoding="utf-8")
+    except OSError as e:
+        logger.debug(f"화면 상태를 저장하지 못했습니다: {e}")
+
+
+def first_time(flag: str) -> bool:
+    """True the first time `flag` is asked about on this PC."""
+    if _remembered(flag):
+        return False
+    _remember(**{flag: True})
+    return True

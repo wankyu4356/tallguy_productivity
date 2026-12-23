@@ -227,16 +227,27 @@ def _settings_file() -> Check:
 # --- unattended run ------------------------------------------------------------
 
 def _schedule() -> Check:
-    from app.auto import schedule
+    from app.auto import daily, schedule
 
-    s = schedule.status()
-    if not s.get("available"):
-        return Check("schedule", "자동 실행", "매일 자동 실행", INFO, "Windows에서만 쓸 수 있어요.")
-    if s.get("installed"):
-        return Check("schedule", "자동 실행", "매일 자동 실행", OK, f"매일 {s['time']}에 실행해요",
-                     href="/setup#step-6")
-    return Check("schedule", "자동 실행", "매일 자동 실행", INFO, "꺼져 있어요.",
-                 "설정 6단계에서 켤 수 있어요.", "/setup#step-6")
+    name, href = "매일 자동 클리핑", "/setup#step-6"
+    s, v = schedule.status(), daily.overview()
+    if not s["available"]:
+        return Check("schedule", "자동 실행", name, INFO, "Windows에서만 쓸 수 있어요.")
+    if not s["enabled"]:
+        return Check("schedule", "자동 실행", name, INFO, "꺼져 있어요.",
+                     "설정에서 스위치를 켜야 정한 시각에 실행돼요.", href)
+    when = f"다음 실행: {v['next']['text']}" if v["next"] else f"평일 {s['time']}"
+    if v["blockers"]:
+        return Check("schedule", "자동 실행", name, ERROR, when,
+                     " · ".join(b["text"] for b in v["blockers"]) + ". 채워야 실행돼요.", v["blockers"][0]["href"])
+    if s["error"]:
+        return Check("schedule", "자동 실행", name, WARN,
+                     f"{when} · 작업 스케줄러를 쓸 수 없어 앱이 직접 시각을 지켜요 ({s['error']})",
+                     "앱이 트레이에 떠 있어야 해요. 'Windows 시작 시 켜기'를 켜 두세요.", href)
+    if s["problem"]:
+        return Check("schedule", "자동 실행", name, WARN, f"{when} · 지난번 작업 스케줄러 결과: {s['problem']}",
+                     "앱이 트레이에 떠 있으면 대신 시작해요. 스위치를 껐다 켜면 다시 등록해요.", href)
+    return Check("schedule", "자동 실행", name, OK, when, href=href)
 
 
 def _autostart() -> Check:
@@ -258,8 +269,8 @@ def _notify() -> Check:
     if on:
         return Check("notify", "자동 실행", "결과 알림", OK, " · ".join(on))
     return Check("notify", "자동 실행", "결과 알림", INFO,
-                 "없어요. 자동 실행 결과는 보관 폴더의 보고서로만 남아요.",
-                 "알림은 실행 파일 옆 .env에 적어요 (README의 '전달·알림' 참고).")
+                 "트레이의 Clawd와 첫 화면이 알려 드려요. 메일·Teams/Slack 알림은 없어요.",
+                 "메일이나 메신저로도 받으려면 실행 파일 옆 .env에 적어요 (README의 '전달·알림' 참고).")
 
 
 _RUN_WORDS = {"delivered": (OK, "전달까지 끝났어요"), "held": (WARN, "검토를 기다리고 있어요"),

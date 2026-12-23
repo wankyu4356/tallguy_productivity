@@ -76,6 +76,11 @@ def borrow_caller_console() -> bool:
     scheduled task has no console anywhere up the chain, and that is fine.
     """
     if has_console():
+        # Sent to a file or a pipe, output is in the PC's own code page, where
+        # a character it lacks ("—" in cp949) would end the program.
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="replace")
         return True
     if sys.platform != "win32":
         _to_null()

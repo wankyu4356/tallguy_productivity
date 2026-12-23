@@ -356,19 +356,24 @@
                     </div>
                 </div>
 
-                <div class="setting-row">
+                <div class="setting-row" style="box-shadow: none;">
                     <div class="setting-main">
-                        <label class="setting-name" for="auto-time">자동 클리핑 시각</label>
-                        <div class="setting-desc">평일(공휴일 제외) 이 시각에 수집부터 완성까지 알아서 해요.</div>
+                        <div class="setting-name" id="schedule-name">매일 자동 클리핑</div>
+                        <div class="setting-desc">{% if is_windows %}평일(공휴일 제외) 이 시각에 수집부터 완성까지 알아서 해요.{% else %}Windows에서만 쓸 수 있어요.{% endif %}</div>
                     </div>
-                    <input type="time" id="auto-time" value="{{ auto_run_time }}" step="60" required>
+                    <div class="daily-switch">
+                        <input type="time" id="auto-time" value="{{ auto_run_time }}" step="60" required aria-label="자동 클리핑 시각">
+                        <label class="switch"><input type="checkbox" id="schedule-toggle" aria-labelledby="schedule-name" aria-describedby="schedule-state"{% if not is_windows %} disabled{% endif %}></label>
+                    </div>
                 </div>
-                <div class="setting-row">
-                    <div class="setting-main">
-                        <div class="setting-name" id="schedule-name">매일 자동 실행</div>
-                        <div class="setting-desc" id="schedule-desc">{% if is_windows %}Windows 작업 스케줄러에 등록해요.{% else %}Windows에서만 쓸 수 있어요.{% endif %}</div>
+                <div class="note sched-state" id="schedule-state" role="status" hidden></div>
+                <div class="trial" id="trial" hidden>
+                    <div class="trial-row">
+                        <div class="setting-desc">로그인부터 PDF까지 지금 한 번 해 봐요. 전달과 알림은 하지 않아요. AI 비용은 한 번 들어요.</div>
+                        <button type="button" class="btn btn-sm" id="btn-trial"><span data-pxi="play"></span> 지금 시험해 보기</button>
                     </div>
-                    <label class="switch"><input type="checkbox" id="schedule-toggle" aria-labelledby="schedule-name"{% if not is_windows %} disabled{% endif %}></label>
+                    <div class="daily-bar" id="trial-bar" hidden></div>
+                    <div class="trial-out" id="trial-out" role="status"></div>
                 </div>
                 <div class="setting-row">
                     <div class="setting-main">
@@ -455,6 +460,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/daily.js?v={{ asset_version }}"></script>
 <script>
 (function () {
     const root = document.getElementById('setup');
@@ -1117,53 +1123,188 @@
         (pickBtn || deliveryInput).focus();
     });
 
+    /* the daily run: one switch, and what is true about it right now */
+    const schedState = document.getElementById('schedule-state');
+    let schedBusy = false;
+
+    function line(text, href, label) {
+        const p = document.createElement('p');
+        p.textContent = text;
+        if (href) {
+            const a = document.createElement('a');
+            a.href = href;
+            a.textContent = label;
+            const step = Number((href.match(/#step-(\d)$/) || [])[1]);
+            if (step) a.addEventListener('click', (e) => {
+                if (WIZARD) { e.preventDefault(); go(step); }
+            });
+            p.append(' ', a);
+        }
+        return p;
+    }
+
+    function paintSchedule() {
+        const s = state.schedule;
+        if (!s || schedBusy) return;
+        const t = timeInput.value;
+        const lines = [];
+        let kind = 'note--ok';
+        if (!s.enabled) {
+            kind = '';
+            lines.push(line(`지금은 꺼져 있어요. 스위치를 켜야 평일 ${t || s.time}에 실행돼요.`));
+        } else {
+            lines.push(line(`켜져 있어요. 다음 실행은 ${s.next ? s.next.text : `평일 ${s.time}`}이에요.`));
+            if (s.by_app) {
+                kind = 'note--warn';
+                lines.push(line(`작업 스케줄러를 쓸 수 없어서(${s.error}) 앱이 직접 시각을 지켜요. 앱이 트레이에 떠 있어야 하니 아래 '같이 켜기'를 켜 두세요.`));
+            } else {
+                if (s.problem) {
+                    kind = 'note--warn';
+                    lines.push(line(`지난번 작업 스케줄러 결과: ${s.problem}. 앱이 트레이에 떠 있으면 대신 시작해요.`));
+                }
+                lines.push(line('PC가 켜져 있고 로그인돼 있으면 돼요 (화면 잠금은 괜찮아요). 절전 중이면 깨우고, 꺼져 있었으면 켜지는 대로 시작해요.'));
+            }
+        }
+        s.blockers.forEach((b) => {
+            if (s.enabled) kind = 'note--warn';
+            lines.push(line(`${b.text} — 있어야 자동으로 돌 수 있어요.`, b.href, '채우러 가기'));
+        });
+        schedState.className = `note sched-state ${kind}`;
+        const box = document.createElement('div');
+        box.append(...lines);
+        schedState.replaceChildren(box);
+        schedState.hidden = false;
+        document.getElementById('trial').hidden = false;
+    }
+
+    function takeSchedule(s) {
+        state.schedule = s;
+        scheduleToggle.checked = !!s.enabled;
+        if ('autostart' in s) autostartToggle.checked = !!s.autostart;
+        paintSchedule();
+        Daily.set(s);
+    }
+
     let togglesLoaded = false;
     async function loadToggles() {
-        if (togglesLoaded || !IS_WIN) return;
+        if (!IS_WIN) return;
+        if (togglesLoaded) {        // the wizard came back here: an account may have been added since
+            fetch('/api/setup/schedule').then(r => r.json()).then(takeSchedule).catch(() => {});
+            return;
+        }
         togglesLoaded = true;
         try {
             const [s, a] = await Promise.all([
                 fetch('/api/setup/schedule').then(r => r.json()),
                 fetch('/api/setup/autostart').then(r => r.json()),
             ]);
-            state.schedule = s;
-            state.autostart = a;
-            scheduleToggle.checked = !!s.installed;
-            if (s.installed && s.time) document.getElementById('schedule-desc').textContent = `작업 스케줄러에 평일 ${s.time}로 등록돼 있어요.`;
-            autostartToggle.checked = !!a.enabled;
             autostartToggle.disabled = !a.available;
-        } catch (_) { /* leave the switches as they are */ }
+            takeSchedule(s);
+            Daily.watch(paintTrial);
+        } catch (_) { togglesLoaded = false; /* leave the switches as they are */ }
     }
 
     async function applySchedule(on) {
         const t = timeInput.value;
         if (on && !TIME_RE.test(t)) throw new Error('시각을 HH:MM 형식으로 넣어 주세요 (예: 10:10).');
-        const data = await post('/api/setup/schedule', { enabled: on, time: on ? t : null });
-        state.schedule = data;
-        savedTime = t;
-        document.getElementById('schedule-desc').textContent = data.installed
-            ? `작업 스케줄러에 평일 ${data.time || t}로 등록돼 있어요.`
-            : 'Windows 작업 스케줄러에 등록해요.';
-        return data;
+        const turning = on && !(state.schedule && state.schedule.enabled);
+        schedBusy = true;
+        scheduleToggle.disabled = true;
+        schedState.className = 'note sched-state';
+        schedState.hidden = false;
+        schedState.replaceChildren(line(!on ? '끄는 중이에요…' : turning
+            ? '등록하고 정말 켜지는지 시험하는 중이에요… 조금 걸릴 수 있어요.' : '시각을 바꾸는 중이에요…'));
+        try {
+            const data = await post('/api/setup/schedule', { enabled: on, time: on ? t : null });
+            schedBusy = false;
+            savedTime = t;
+            takeSchedule(data);
+            return data;
+        } finally {
+            schedBusy = false;
+            scheduleToggle.disabled = !IS_WIN;
+            paintSchedule();
+        }
     }
 
     scheduleToggle.addEventListener('change', async () => {
         const on = scheduleToggle.checked;
-        scheduleToggle.disabled = true;
-        autoResult.className = 'result-line is-busy';
-        autoResult.textContent = on ? '작업 스케줄러에 등록하는 중…' : '자동 실행을 끄는 중…';
+        autoLine('');
         try {
-            await applySchedule(on);
-            autoResult.className = 'result-line is-ok';
-            autoResult.textContent = on ? `평일 ${timeInput.value}에 자동으로 클리핑할게요.` : '자동 실행을 껐어요.';
-            clawdSay(on ? 'cheer' : 'wave');
+            const s = await applySchedule(on);
+            clawdSay(on ? 'cheer' : 'wave', { text: on ? (s.next ? `${s.next.text}에 만나요!` : '맡겨 주세요!') : '' });
         } catch (err) {
             scheduleToggle.checked = !on;
-            autoResult.className = 'result-line is-err';
-            autoResult.textContent = err.message;
+            autoLine(err.message, 'err');
             clawdSay('sad');
-        } finally {
-            scheduleToggle.disabled = !IS_WIN;
+        }
+    });
+
+    /* With the switch on, a new time counts at once. */
+    let timeTimer = null;
+    async function followTime() {
+        clearTimeout(timeTimer);
+        const t = timeInput.value;
+        if (!TIME_RE.test(t) || t === savedTime || schedBusy) return;
+        if (!(state.schedule && state.schedule.enabled)) { paintSchedule(); return; }
+        try {
+            await applySchedule(true);
+            autoLine(`${t}로 바꿨어요.`, 'ok');
+        } catch (err) { autoLine(err.message, 'err'); }
+    }
+    timeInput.addEventListener('change', () => {
+        timeInput.toggleAttribute('aria-invalid', !TIME_RE.test(timeInput.value));
+        clearTimeout(timeTimer);
+        timeTimer = setTimeout(followTime, 900);        // hours, then minutes: wait for both
+        if (!(state.schedule && state.schedule.enabled)) paintSchedule();
+    });
+    timeInput.addEventListener('blur', followTime);
+
+    /* a trial: everything but the delivery, right now */
+    const trialBtn = document.getElementById('btn-trial');
+    const trialOut = document.getElementById('trial-out');
+    const trialBar = document.getElementById('trial-bar');
+    const paintBar = Daily.bar(trialBar);
+
+    function paintTrial(v, before) {
+        trialBtn.disabled = !!v.running;
+        trialBar.hidden = !v.running;
+        if (v.running) {
+            paintBar(v.running);
+            trialOut.textContent = `${v.running.trial ? '시험 실행' : '자동 클리핑'} · ${v.running.label}`;
+            return;
+        }
+        const t = v.trial;
+        if (!t || (before && before.running && !before.running.trial)) { trialOut.textContent = ''; return; }
+        trialOut.textContent = `지난 시험 (${t.when}): ${t.text}`;
+        if (t.has_files) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'btn btn-sm';
+            b.textContent = '시험 PDF 열기';
+            b.addEventListener('click', () => Daily.openPdf(true));
+            trialOut.append(b);
+        }
+        const notes = [...t.reasons.filter(() => t.status !== 'dry_run'), ...t.warnings];
+        if (notes.length) {
+            const ul = document.createElement('ul');
+            notes.slice(0, 6).forEach((n) => { const li = document.createElement('li'); li.textContent = n; ul.append(li); });
+            trialOut.append(ul);
+        }
+        if (before && before.running) {
+            const ok = t.status === 'dry_run';
+            clawdSay(ok ? 'cheer' : 'sad', { text: ok ? '시험 통과!' : '여기를 봐 주세요' });
+        }
+    }
+
+    trialBtn.addEventListener('click', async () => {
+        try {
+            const started = await Daily.run({ trial: true, question:
+                '더벨에 로그인해서 기사를 모으고, AI로 고르고 분류해 PDF까지 만들어 봐요.\n15분쯤 걸리고 AI 비용이 한 번 들어요. 시작할까요?' });
+            if (started) clawdSay('work', { prop: 'paper', text: '시험 삼아 다녀올게요!' });
+        } catch (err) {
+            trialOut.textContent = err.message;
+            clawdSay('sad');
         }
     });
 
@@ -1174,6 +1315,9 @@
             await post('/api/setup/autostart', { enabled: on });
             autoResult.className = 'result-line is-ok';
             autoResult.textContent = on ? 'Windows를 켜면 트레이에서 함께 시작해요.' : 'Windows 시작 때 켜지 않을게요.';
+            if (!on && state.schedule && state.schedule.by_app) {
+                autoLine('이 PC에서는 앱이 떠 있어야 자동 클리핑이 돼요. 꺼 두면 매일 직접 켜 주셔야 해요.', 'err');
+            }
             clawdSay('hop');
         } catch (err) {
             autostartToggle.checked = !on;
@@ -1198,9 +1342,10 @@
             countValue.focus();
             throw new Error(`추천 기사 수는 ${COUNT_MIN}~${COUNT_MAX}건 사이로 넣어 주세요.`);
         }
+        clearTimeout(timeTimer);
+        // A schedule that is on follows the new time (the server sees to it).
         await post('/api/setup', { AUTO_RUN_TIME: t, AUTO_MAX_COUNT: count, DELIVERY_DIR: deliveryInput.value.trim() });
-        // A schedule that is on follows the new time.
-        if (IS_WIN && scheduleToggle.checked && t !== savedTime) await applySchedule(true);
+        if (t !== savedTime && IS_WIN) loadToggles();
         savedTime = t;
     }
 

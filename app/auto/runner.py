@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -28,7 +29,7 @@ from app.config import settings
 from app.models.schemas import (ArticleInfo, ArticleRecommendation, ArticleWithContent,
                                 ClassifiedOutput, SessionState, SessionStatus)
 from app.services import claude_models, llm_usage
-from app.services.business_day import get_clipping_window, is_business_day
+from app.services.business_day import CLIPPING_HOUR, get_clipping_window, is_business_day
 from app.services.outputs import BASENAME, Outputs, build_outputs, date_label
 from app.utils.logging import get_logger, setup_logging
 
@@ -54,6 +55,9 @@ class RunOptions:
     date_from: datetime | None = None
     date_to: datetime | None = None
     now: datetime | None = None
+    # Started by a clock (the Task Scheduler or the app's own, daily.py) rather
+    # than a person: only when the time has come, and patient about the network.
+    scheduled: bool = False
 
 
 @dataclass
@@ -93,13 +97,16 @@ class Checkpoint(BaseModel):
         tmp.replace(run_dir / "checkpoint.json")
 
     @classmethod
-    def load(cls, run_dir: Path, date_from: datetime, date_to: datetime) -> "Checkpoint | None":
-        """Today's checkpoint, if it is for the same window."""
+    def load(cls, run_dir: Path, date_from: datetime, date_to: datetime,
+             open_end: bool = False) -> "Checkpoint | None":
+        """Today's checkpoint, if it is for the same window. `open_end`: this
+        window ends now, so one that ended a little earlier will do."""
         try:
             ck = cls.model_validate_json((run_dir / "checkpoint.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        if ck.date_from != date_from or ck.date_to != date_to:
+        same_end = ck.date_to == date_to or (open_end and ck.date_to < date_to)
+        if ck.date_from != date_from or not same_end:
             return None
         # Only keep fetched articles whose PDF is still on disk.
         ck.fetched = [f for f in ck.fetched if f.pdf_path and Path(f.pdf_path).exists()]
@@ -108,10 +115,16 @@ class Checkpoint(BaseModel):
 
 def compute_window(now: datetime, last_end: datetime | None) -> tuple[datetime, datetime, str]:
     """(from, to, note). Normally the standard window; after missed days it
-    starts where the last delivered clipping ended, so nothing falls in a gap."""
+    starts where the last delivered clipping ended, so nothing falls in a gap.
+
+    A run set for before 10:00 ends when it starts: news from then until 10:00
+    does not exist yet, and belongs to the next one."""
     date_from, date_to = get_clipping_window(now)
+    date_to = min(date_to, now.replace(second=0, microsecond=0))
     note = ""
-    if last_end and last_end < date_from:
+    if last_end and last_end < date_from and last_end.date() == date_from.date():
+        date_from = last_end            # yesterday's run ended early too: the usual case
+    elif last_end and last_end < date_from:
         limit = date_to - timedelta(days=settings.AUTO_MAX_LOOKBACK_DAYS)
         if last_end >= limit:
             note = f"이전 실행 공백을 포함해 {last_end:%m-%d %H:%M}부터 수집합니다"
@@ -125,6 +138,73 @@ def compute_window(now: datetime, last_end: datetime | None) -> tuple[datetime, 
 
 def _say(msg: str) -> None:
     logger.info(f"[자동] {msg}")
+    _progress.detail(msg)
+
+
+# --- how far it is, for the app to show -------------------------------------------------
+class _Progress:
+    """Writes state/progress.json, which the tray and the pages of the running
+    app read: the run itself is another process and has no page of its own."""
+
+    # stage: (what it is called, where it starts and ends on the bar)
+    STAGES = {"start": ("준비하는 중", 0, 2), "network": ("인터넷 연결을 기다리는 중", 0, 2),
+              "login": ("더벨에 로그인하는 중", 2, 6), "crawl": ("기사 목록을 모으는 중", 6, 45),
+              "recommend": ("AI가 기사를 고르는 중", 45, 55), "fetch": ("기사 본문을 받는 중", 55, 85),
+              "classify": ("AI가 목차를 짜는 중", 85, 93), "build": ("PDF와 목차를 만드는 중", 93, 98),
+              "deliver": ("파일을 전달하는 중", 98, 100)}
+    EVERY = 0.4
+
+    def __init__(self):
+        self.info: dict = {}
+        self.on = False
+        self._written = 0.0
+        self._done = self._total = 0
+
+    def begin(self, dry_run: bool) -> None:
+        self.on = True
+        self.info = {"pid": os.getpid(), "dry_run": dry_run}
+        self.stage("start")
+
+    def end(self) -> None:
+        if self.on:
+            self.on = False
+            state.clear_progress()
+
+    def stage(self, name: str, total: int = 0) -> None:
+        label, low, _ = self.STAGES[name]
+        self._done, self._total = 0, total
+        self.info.update(stage=name, label=label, detail="", percent=low)
+        self._write(force=True)
+
+    def detail(self, text: str) -> None:
+        self.info["detail"] = text[:120]
+        self._write()
+
+    def step(self, done: int, total: int | None = None) -> None:
+        self._done, self._total = done, total or self._total
+        _, low, high = self.STAGES[self.info.get("stage", "start")]
+        if self._total:
+            self.info["percent"] = round(low + (high - low) * min(done / self._total, 1))
+        self._write()
+
+    def next(self) -> None:
+        self.step(self._done + 1)
+
+    def on_crawl(self, msg: str) -> None:
+        if msg.startswith("카테고리 수집 시작:"):
+            self.detail(msg.split(":", 1)[1].strip())
+        elif "수집 완료" in msg or msg.startswith("⚠ '"):
+            self.next()
+        elif msg.startswith("기사 상세정보 보완"):
+            self.detail("날짜와 요약 확인")
+
+    def _write(self, force: bool = False) -> None:
+        if self.on and (force or time.time() - self._written >= self.EVERY):
+            self._written = time.time()
+            state.write_progress(self.info)
+
+
+_progress = _Progress()
 
 
 # --- stage adapters (tests replace these) -------------------------------------------
@@ -177,9 +257,12 @@ class Browser:
 
 
 async def _do_crawl(browser: Browser, date_from: datetime, date_to: datetime, report: dict):
+    from app.services import sections
     from app.services.crawler import crawl_all_categories
-    return await crawl_all_categories(browser.ctx, date_from, date_to, None, report,
-                                      relogin=browser.relogin)
+    plan = sections.plan()
+    _progress.stage("crawl", total=len(plan))
+    return await crawl_all_categories(browser.ctx, date_from, date_to, _progress.on_crawl, report,
+                                      plan=plan, relogin=browser.relogin)
 
 
 async def _do_recommend(articles: list[ArticleInfo]):
@@ -191,7 +274,12 @@ async def _do_recommend(articles: list[ArticleInfo]):
 
 async def _do_fetch(browser: Browser, articles: list[ArticleInfo], pdf_dir: Path, report: dict):
     from app.services.article_fetcher import fetch_articles
-    return await fetch_articles(browser.ctx, articles, pdf_dir, None,
+    _progress.stage("fetch", total=len(articles))
+
+    def on_step(number: int, total: int, title: str = "") -> None:
+        _progress.step(number - 1, total)
+        _progress.detail(title)
+    return await fetch_articles(browser.ctx, articles, pdf_dir, None, on_step=on_step,
                                 relogin=browser.relogin, report=report)
 
 
@@ -217,6 +305,10 @@ class _Run:
         self.browser = Browser()
         self.started = time.time()
 
+    def clock(self) -> datetime:
+        """The time now, counted from the time the run was given."""
+        return self.now + timedelta(seconds=time.time() - self.started)
+
     def add(self, gates: list[G.Gate]) -> list[G.Gate]:
         for g in gates:
             (logger.info if g.ok else logger.warning)(
@@ -238,28 +330,48 @@ class _Run:
             self.timings[name] = round(self.timings.get(name, 0) + time.time() - t, 1)
 
 
+# The Task Scheduler makes up for a missed start as soon as it can, which may
+# be the next morning before that day's own time, or on a holiday.
+_NOT_NOW = {"off": "자동 실행이 꺼져 있습니다", "holiday": "영업일이 아닙니다",
+            "armed": "오늘 시각이 지난 뒤에 켜서 다음 영업일부터 실행합니다",
+            "waiting": "오늘 실행 시각 전입니다",
+            "late": "너무 늦어 오늘 기사는 다음 클리핑에 함께 담습니다"}
+
+
 async def run(opts: RunOptions | None = None) -> RunResult:
     opts = opts or RunOptions()
     setup_logging(settings.LOG_LEVEL, log_dir=settings.LOG_DIR,
                   keep_days=settings.LOG_KEEP_DAYS, name="auto")
+    now = opts.now or datetime.now(KST)
+    if opts.scheduled:
+        from app.auto import daily
+        why = daily.wrong_time(now, grace=timedelta(minutes=-1))
+        if why:
+            # Nothing is recorded: that is about the clock, not about a run.
+            logger.info(f"[자동] 시작하지 않음 — {_NOT_NOW[why]}")
+            return RunResult("skipped", [_NOT_NOW[why]])
     lock = state.RunLock()
     if not lock.acquire():
         logger.warning("[자동] 다른 자동 실행이 진행 중이라 종료합니다")
         return RunResult("skipped", ["다른 자동 실행이 진행 중입니다"])
-    run_ = _Run(opts, opts.now or datetime.now(KST))
+    run_ = _Run(opts, now)
     try:
         return await _pipeline(run_)
     except LoginFailed as e:
-        return _finish(run_, "failed", [f"더벨 로그인 실패 — {e}"])
+        # Refused by thebell itself (wrong password, too many PCs): asking
+        # again by itself could lock the account.
+        return _finish(run_, "failed", [f"더벨 로그인 실패 — {e}"],
+                       retry=not run_.browser.login.get("final"))
     except llm_usage.TokenBudgetExceeded as e:
         if run_.ck and run_.ck.articles:
             return _hold(run_, "select", [f"{e} — AI 단계를 멈췄습니다"])
         return _finish(run_, "failed", [str(e)])
     except Exception as e:
         logger.error(f"[자동] 예기치 못한 오류 | {type(e).__name__}: {e}", exc_info=True)
-        return _finish(run_, "failed", [f"예기치 못한 오류 — {type(e).__name__}: {str(e)[:200]}"])
+        return _finish(run_, "failed", [f"예기치 못한 오류 — {type(e).__name__}: {str(e)[:200]}"], retry=True)
     finally:
         await run_.browser.close()
+        _progress.end()
         lock.release()
 
 
@@ -269,17 +381,23 @@ async def _pipeline(r: _Run) -> RunResult:
         return _finish(r, "skipped", ["영업일이 아닙니다"], tell=False)
 
     date_from, date_to, note = compute_window(now, state.last_window_end())
-    if opts.date_from and opts.date_to:
+    chosen = bool(opts.date_from and opts.date_to)
+    if chosen:
         date_from, date_to, note = opts.date_from, opts.date_to, ""
     if note:
         r.notes.append(note)
     r.run_date = date_to.date().isoformat()
-    r.run_dir = Path(settings.ARCHIVE_DIR) / r.run_date
+    # A trial looks at nothing and changes nothing of what the real runs left.
+    once = not opts.force and not opts.dry_run
+    if once and not chosen and state.load_state().get("last_success_date") == r.run_date:
+        return _finish(r, "skipped", ["오늘 클리핑은 이미 전달했습니다"], tell=False)
+    # A trial keeps to itself: it must not replace the files of a finished day.
+    r.run_dir = Path(settings.ARCHIVE_DIR) / (f"{r.run_date} 시험" if opts.dry_run else r.run_date)
     logger.info(f"[자동] ===== 무인 실행 시작 | {date_from:%Y-%m-%d %H:%M} ~ {date_to:%Y-%m-%d %H:%M} "
                 f"| 모드={r.mode} =====")
 
     pending = state.load_pending()
-    if pending and not opts.force:
+    if pending and once:
         if pending[1].get("run_date") == r.run_date:
             return _finish(r, "skipped", ["오늘 실행분이 검수 대기 중입니다"], tell=False)
         # An older draft nobody confirmed: this run's window starts at the last
@@ -287,19 +405,32 @@ async def _pipeline(r: _Run) -> RunResult:
         r.notes.append(f"확정되지 않은 {pending[1].get('run_date')} 검수 건을 이번 실행으로 대체했습니다")
         state.clear_pending()
 
-    ck = Checkpoint.load(r.run_dir, date_from, date_to) if opts.resume else None
-    if ck and ck.stage == "done" and not opts.force:
+    ck = None
+    if opts.resume:
+        ck = Checkpoint.load(r.run_dir, date_from, date_to,
+                             open_end=not chosen and date_to.hour < CLIPPING_HOUR)
+    if ck and ck.stage == "build" and opts.dry_run:
+        ck = None                       # that trial is over; a new one tries everything
+    if ck:
+        date_to = ck.date_to
+    if ck and ck.stage == "done" and once:
         r.ck = ck
         return _finish(r, "skipped", ["오늘 클리핑은 이미 전달했습니다"], tell=False)
     if ck and ck.stage != "new":
         logger.info(f"[자동] 체크포인트에서 이어서 진행 | 완료 단계={ck.stage}")
     r.ck = ck = ck if (ck and ck.stage != "done") else Checkpoint(date_from=date_from, date_to=date_to)
 
-    if r.add(preflight.run()):
-        return _finish(r, "failed", r.blocking())
+    _progress.begin(opts.dry_run)
+    if opts.scheduled:
+        _progress.stage("network")
+        await asyncio.to_thread(preflight.wait_for_network)
+    stopped = r.add(preflight.run())
+    if stopped:
+        return _finish(r, "failed", r.blocking(), retry=all(g.passing for g in stopped))
 
     # 1. crawl
     if not ck.reached("crawl"):
+        _progress.stage("login")
         await r.timed("login", r.browser.ensure())
         ck.login = r.browser.login
         articles, report = await r.timed("crawl", _crawl_with_retry(r, date_from, date_to))
@@ -312,10 +443,11 @@ async def _pipeline(r: _Run) -> RunResult:
             ck.save(r.run_dir, "crawl")
     r.add(G.crawl_gates(ck.articles, ck.crawl_report))
     if not ck.articles:
-        return _finish(r, "failed", r.blocking() or ["수집된 기사가 없습니다"])
+        return _finish(r, "failed", r.blocking() or ["수집된 기사가 없습니다"], retry=True)
 
     # 2. pick
     if not ck.reached("recommend"):
+        _progress.stage("recommend")
         ck.recommendations = await r.timed("recommend", _do_recommend(ck.articles))
         ck.selected_ids = [x.article_id for x in ck.recommendations if x.recommended and not x.failed]
         ck.save(r.run_dir, "recommend")
@@ -336,6 +468,7 @@ async def _pipeline(r: _Run) -> RunResult:
 
     # 4. classify
     if not ck.reached("classify"):
+        _progress.stage("classify")
         ck.classification = await r.timed("classify", _do_classify(ck.fetched))
         ck.save(r.run_dir, "classify")
     r.add(G.classify_gates(ck.classification))
@@ -347,6 +480,7 @@ async def _pipeline(r: _Run) -> RunResult:
         return _hold(r, "index", ["승인 모드 — 사람이 확인한 뒤 전달합니다"])
 
     # 5. build
+    _progress.stage("build")
     t = time.time()
     r.outputs = await asyncio.to_thread(
         build_outputs, r.run_dir, ck.classification, ck.fetched, date_label(date_to))
@@ -358,6 +492,7 @@ async def _pipeline(r: _Run) -> RunResult:
         return _finish(r, "dry_run", ["시험 실행 — 전달과 알림은 하지 않았습니다"], tell=False)
 
     # 6. deliver
+    _progress.stage("deliver")
     try:
         r.delivered_to = await asyncio.to_thread(
             deliver_mod.deliver, r.outputs.files(), r.run_date)
@@ -456,14 +591,15 @@ def _hold(r: _Run, at: str, reasons: list[str]) -> RunResult:
     return _finish(r, "held", reasons)
 
 
-def _report(r: _Run, status: str, reasons: list[str]) -> dict:
+def _report(r: _Run, status: str, reasons: list[str], retry: bool = False) -> dict:
     ck = r.ck
     return {
         "status": status,
+        "retry": retry,
         "run_date": r.run_date,
         "mode": r.mode,
         "started": r.now.isoformat(),
-        "finished": datetime.now(KST).isoformat(),
+        "finished": r.clock().isoformat(),
         "elapsed_seconds": round(time.time() - r.started, 1),
         "window": [ck.date_from.isoformat(), ck.date_to.isoformat()] if ck else None,
         "counts": {"crawled": len(ck.articles), "selected": len(ck.selected_ids),
@@ -476,6 +612,7 @@ def _report(r: _Run, status: str, reasons: list[str]) -> dict:
         "timings": r.timings,
         "usage": r.usage.summary(),
         "archive": str(r.run_dir) if r.run_dir else "",
+        "files": [p.name for p in r.outputs.files()] if r.outputs else [],
         "delivered_to": str(r.delivered_to) if r.delivered_to else "",
     }
 
@@ -484,7 +621,8 @@ _TITLES = {"delivered": "전달 완료", "held": "검수 필요 — 자동 전�
            "failed": "실패 — 확인 필요", "skipped": "건너뜀", "dry_run": "시험 실행 완료"}
 
 
-def _message(rep: dict) -> tuple[str, str]:
+def _message(rep: dict, again: datetime | None = None) -> tuple[str, str]:
+    """(subject, body). `again`: when a failed run will be tried once more."""
     c, u = rep.get("counts") or {}, rep.get("usage") or {}
     subject = f"[더벨 클리핑] {rep['run_date']} {_TITLES.get(rep['status'], rep['status'])}"
     if rep["status"] == "delivered":
@@ -506,7 +644,9 @@ def _message(rep: dict) -> tuple[str, str]:
         lines.append("\n더벨 News Clipper를 실행하면 첫 화면에 검수 대기 건이 보입니다. "
                      "확인을 마치면 자동으로 전달됩니다.")
     if rep["status"] == "failed":
-        lines.append("\n원인을 해결한 뒤 다시 실행하면(--auto) 끝난 단계부터 이어서 진행합니다.")
+        lines.append(f"\n{again:%H:%M}쯤 끝난 단계부터 다시 시도합니다 (트레이의 앱이 켜져 있을 때)."
+                     if again else
+                     "\n원인을 해결한 뒤 앱 첫 화면에서 다시 실행하면 끝난 단계부터 이어서 진행합니다.")
     if rep.get("delivered_to"):
         lines.append(f"\n전달 폴더: {rep['delivered_to']}")
     if rep.get("archive"):
@@ -519,17 +659,30 @@ def _message(rep: dict) -> tuple[str, str]:
     return subject, "\n".join(lines)
 
 
-def _finish(r: _Run, status: str, reasons: list[str], tell: bool = True) -> RunResult:
-    if tell and not r.opts.dry_run:
+def _finish(r: _Run, status: str, reasons: list[str], tell: bool = True, retry: bool = False) -> RunResult:
+    """Record and report how the run ended. `retry`: a failure worth trying
+    again by itself (app/auto/daily.py does)."""
+    tell = tell and not r.opts.dry_run
+    if tell:
         r.notes += claude_models.take_news()
-    rep = _report(r, status, reasons)
-    subject, body = _message(rep)
+    rep = _report(r, status, reasons, retry)
+    before = state.read_status()
+    _record(r, rep, before)
+    again = None
+    if retry and not r.opts.dry_run:
+        from app.auto import daily
+        again = daily.retry_at(r.clock())
+    subject, body = _message(rep, again)
     logger.info(f"[자동] ===== 종료: {status} | {' / '.join(reasons) or '정상'} =====")
 
-    if tell and not r.opts.dry_run:
+    # People already know today's run failed and is being tried again: the
+    # next word is how it ends.
+    if tell and not (again and rep["repeated"]):
         attach = [r.outputs.pdf] if (status == "delivered" and r.outputs) else []
         rep["notified"] = notify.send(subject, body, attach)
-        if status != "delivered" and not notify.any_ok(rep["notified"]):
+        if status == "delivered":
+            _clear_alert(r)
+        elif not notify.any_ok(rep["notified"]):
             _leave_alert(r, subject, body)
 
     if r.run_dir and status != "skipped":
@@ -540,24 +693,43 @@ def _finish(r: _Run, status: str, reasons: list[str], tell: bool = True) -> RunR
             (r.run_dir / "run_report.txt").write_text(subject + "\n\n" + body + "\n", encoding="utf-8")
         except OSError as e:
             logger.warning(f"[자동] 실행 보고서를 쓰지 못했습니다: {e}")
-    if not r.opts.dry_run and not (status == "skipped" and reasons and "진행 중" in reasons[0]):
-        prev = state.read_status()
-        # A later "already done" must not overwrite today's real outcome.
-        if not (status == "skipped" and prev.get("run_date") == r.run_date
-                and prev.get("status") in ("delivered", "held")):
-            state.write_status({k: rep[k] for k in (
-                "status", "run_date", "finished", "reasons", "warnings", "counts",
-                "archive", "delivered_to")})
     return RunResult(status, reasons, rep["warnings"], rep)
+
+
+def _record(r: _Run, rep: dict, before: dict) -> None:
+    """Leave the outcome in state/ for the app to show. `before`: the previous one."""
+    rep["repeated"] = (rep["status"] == before.get("status") == "failed"
+                       and rep["run_date"] == before.get("run_date"))
+    out = {k: rep[k] for k in ("status", "run_date", "finished", "reasons", "warnings", "counts",
+                               "retry", "repeated", "archive", "files", "delivered_to")}
+    if r.opts.dry_run:
+        state.write_trial(out)
+    # "Nothing to do" must not hide the real outcome before it.
+    elif rep["status"] != "skipped" or before.get("status") in (None, "skipped"):
+        state.write_status(out)
+
+
+def _alert_files(r: _Run) -> list[Path]:
+    folders = [r.run_dir, Path(settings.DELIVERY_DIR) if settings.DELIVERY_DIR else None]
+    return [Path(f) / f"확인필요_{r.run_date}.txt" for f in folders if f]
 
 
 def _leave_alert(r: _Run, subject: str, body: str) -> None:
     """Nobody could be told. Leave a file where someone will trip over it."""
     text = subject + "\n\n" + body + "\n\n(알림을 보내지 못해 이 파일을 남깁니다.)\n"
-    for folder in filter(None, [r.run_dir, Path(settings.DELIVERY_DIR) if settings.DELIVERY_DIR else None]):
+    for path in _alert_files(r):
         try:
-            Path(folder).mkdir(parents=True, exist_ok=True)
-            (Path(folder) / f"확인필요_{r.run_date}.txt").write_text(text, encoding="utf-8")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except OSError:
+            pass
+
+
+def _clear_alert(r: _Run) -> None:
+    """A later try worked: the note about the earlier one would only mislead."""
+    for path in _alert_files(r):
+        try:
+            path.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -586,7 +758,8 @@ def finish_pending(session: SessionState, outputs: Outputs) -> dict:
                         "run_date": run_date, "finished": datetime.now(KST).isoformat(),
                         "reasons": [] if not result["error"] else [result["error"]],
                         "warnings": [], "counts": {"fetched": n}, "reviewed": True,
-                        "archive": session.output_dir, "delivered_to": result["delivered_to"]})
+                        "archive": session.output_dir, "files": [p.name for p in outputs.files()],
+                        "delivered_to": result["delivered_to"]})
     return result
 
 

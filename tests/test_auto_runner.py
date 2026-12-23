@@ -2,7 +2,7 @@
 fakes. Real: checkpoints, quality checks, PDF/DOCX/ZIP build, delivery copy,
 watermark, ledger, hold-for-review and the status file."""
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -312,7 +312,14 @@ async def test_dry_run_builds_but_delivers_and_notifies_nothing(world):
     r = await _go(dry_run=True)
     assert r.status == "dry_run" and world.sent == []
     assert not (world.tmp / "share").exists() and state.read_status() == {}
-    assert list((world.tmp / "archive/2026-12-17").glob("*.zip"))
+    # It has a folder of its own: a finished day's files stay what they were.
+    assert list((world.tmp / "archive/2026-12-17 시험").glob("*.zip"))
+    assert not (world.tmp / "archive/2026-12-17").exists()
+    assert state.read_trial()["status"] == "dry_run"
+    assert len(state.read_trial()["files"]) == 3
+    world.calls.clear()
+    await _go(dry_run=True)                        # again: everything is tried again
+    assert world.calls[0] == "crawl"
 
 
 async def test_two_runs_cannot_overlap(world):
@@ -364,3 +371,86 @@ def test_gate_wording_names_what_is_wrong():
     assert "Deal" in g[1].detail and "Invest" in g[2].detail
     assert G.failed(G.login_gates({"path": "relay"}), blocking=False)
     assert not G.failed(G.login_gates({"path": "site"}), blocking=False)
+
+
+# --- started by a clock (app/auto/daily.py says when) ------------------------------------
+@pytest.fixture
+def clocked(world, monkeypatch):
+    """The daily run is on since the Monday, set for `at`."""
+    from app.auto import schedule
+    monkeypatch.setattr(runner.preflight, "wait_for_network", lambda: world.calls.append("network"))
+
+    def at(hhmm="10:10"):
+        monkeypatch.setattr(settings, "AUTO_RUN_TIME", hhmm)
+        schedule._save(enabled=True, armed_at=(NOW - timedelta(days=3)).isoformat(), error="")
+        return world
+    return at
+
+
+def _on(day, hour, minute=0):
+    return datetime(2026, 12, day, hour, minute, tzinfo=KST)
+
+
+async def _clock(now):
+    return await runner.run(runner.RunOptions(now=now, scheduled=True))
+
+
+async def test_a_clock_start_waits_for_the_network_and_delivers(clocked):
+    world = clocked()
+    assert (await _clock(_on(17, 10, 10))).status == "delivered"
+    assert world.calls[0] == "network" and state.progress() is None
+
+
+@pytest.mark.parametrize("now", [_on(17, 9), _on(17, 19), _on(19, 10, 30)])
+async def test_a_clock_start_at_the_wrong_time_leaves_no_trace(clocked, now):
+    """Windows makes up for missed starts whenever it can: before today's own
+    time, late at night, on a Saturday."""
+    world = clocked()
+    assert (await _clock(now)).status == "skipped"
+    assert world.calls == [] and world.sent == [] and state.read_status() == {}
+
+
+async def test_a_clock_start_after_the_switch_went_off_does_nothing(clocked):
+    from app.auto import schedule
+    world = clocked()
+    schedule._save(enabled=False)
+    assert (await _clock(_on(17, 10, 10))).status == "skipped" and world.calls == []
+
+
+async def test_a_run_set_for_before_ten_loses_nothing(clocked):
+    """At 08:00 there is no news up to 10:00 yet: it goes into the next run."""
+    world = clocked("08:00")
+    assert (await _clock(_on(16, 8))).status == "delivered"
+    assert state.last_window_end() == _on(16, 8)
+    world.articles = [_article(i) for i in range(50, 90)]
+    result = await _clock(_on(17, 8))
+    assert result.status == "delivered" and not any("공백" in w for w in result.warnings)
+    assert [datetime.fromisoformat(t) for t in result.report["window"]] == [_on(16, 8), _on(17, 8)]
+
+
+async def test_a_passing_failure_is_told_once_and_the_retry_tells_how_it_ended(clocked):
+    world = clocked()
+    good = world.crawl_reports
+    world.crawl_reports = [{"empty": True, "failed": [], "truncated": [], "crashed": True}]
+    first = await _clock(_on(17, 10, 10))
+    assert first.status == "failed" and state.read_status()["retry"]
+    assert len(world.sent) == 1 and "쯤 끝난 단계부터 다시 시도합니다" in world.sent[0][1]
+    await _clock(_on(17, 10, 26))
+    assert len(world.sent) == 1 and state.read_status()["repeated"]
+    world.crawl_reports = good
+    assert (await _clock(_on(17, 10, 42))).status == "delivered"
+    assert len(world.sent) == 2 and "전달 완료" in world.sent[1][0]
+
+
+async def test_a_refused_login_is_not_worth_a_retry(clocked):
+    world = clocked()
+    world.login_ok, world.login_info = False, {"path": "", "notice": "비밀번호가 다릅니다", "final": True}
+    assert (await _clock(_on(17, 10, 10))).status == "failed"
+    assert not state.read_status()["retry"] and "앱 첫 화면에서 다시 실행" in world.sent[-1][1]
+
+
+async def test_doing_nothing_does_not_hide_how_today_went(clocked):
+    clocked()
+    assert (await _clock(_on(17, 10, 10))).status == "delivered"
+    assert (await _go()).status == "skipped"
+    assert state.read_status()["status"] == "delivered"

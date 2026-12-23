@@ -22,6 +22,7 @@ from app.config import settings
 from app.services import claude_models
 from app.utils.logging import get_logger
 from app.utils.paths import app_dir, is_frozen
+from app.version import VERSION
 
 logger = get_logger(__name__)
 
@@ -84,18 +85,19 @@ def version() -> str:
     if is_frozen():
         try:
             built = datetime.fromtimestamp(Path(sys.executable).stat().st_mtime)
-            return f"실행 파일 · 빌드 {built:%Y-%m-%d %H:%M}"
+            return f"{VERSION} · 실행 파일 · 빌드 {built:%Y-%m-%d %H:%M}"
         except OSError:
-            return "실행 파일"
+            return f"{VERSION} · 실행 파일"
     try:
         out = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=app_dir(),
-                             capture_output=True, text=True, timeout=3)
+                             capture_output=True, text=True, timeout=3,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         commit = out.stdout.strip()
         if out.returncode == 0 and commit:
-            return f"소스 · 커밋 {commit}"
+            return f"{VERSION} · 소스 · 커밋 {commit}"
     except (OSError, subprocess.SubprocessError):
         pass
-    return "소스"
+    return f"{VERSION} · 소스"
 
 
 def _log_files() -> list[Path]:
@@ -126,6 +128,14 @@ def recent_problems(limit: int = PROBLEM_LINES) -> list[str]:
     return [redact(ln) for ln in _log_lines() if _PROBLEM.search(ln)][-limit:]
 
 
+def _schedule_words() -> str:
+    from app.auto import schedule
+    if not schedule.enabled():
+        return f"꺼짐 (시각 {settings.AUTO_RUN_TIME})"
+    why = schedule.info().get("error")
+    return f"평일 {settings.AUTO_RUN_TIME} · " + (f"앱이 직접 ({why})" if why else "작업 스케줄러")
+
+
 def _app_lines() -> list[str]:
     model = claude_models.active()
     lines = [
@@ -134,7 +144,7 @@ def _app_lines() -> list[str]:
         f"모델: {claude_models.name(model)} ({model}) · "
         f"새 버전 {'자동으로 바꾸기' if settings.CLAUDE_AUTO_UPDATE else '직접 바꾸기'}",
         "추천 기사 수: " + (f"약 {settings.AUTO_MAX_COUNT}건" if settings.AUTO_MAX_COUNT else "AI가 정하기"),
-        f"자동 실행: 평일 {settings.AUTO_RUN_TIME} · 방식 {settings.AUTO_MODE}",
+        f"자동 실행: {_schedule_words()} · 방식 {settings.AUTO_MODE}",
         f"더벨 계정: {'입력됨' if settings.THEBELL_ID else '없음 (브라우저에서 로그인)'}"
         f" · 기기 인증키: {'등록됨' if settings.THEBELL_DEVICE_KEY else '없음'}",
     ]

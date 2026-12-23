@@ -29,6 +29,8 @@
     </a>
     {% endif %}
 
+    <section class="daily" id="daily" aria-label="매일 자동 클리핑" hidden></section>
+
     {% if pending_review %}
     <a class="pending-review" href="{{ pending_review.url }}">
         <span class="pending-review__tag">검수 대기</span>
@@ -161,7 +163,10 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/daily.js?v={{ asset_version }}"></script>
 <script>
+Daily.mountCard(document.getElementById('daily'), {{ (auto or none) | tojson }});
+
 function pad(n) { return String(n).padStart(2, '0'); }
 function toLocalValue(d) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +

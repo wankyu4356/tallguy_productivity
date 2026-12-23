@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.models.schemas import SessionState
-from app.routers import health, clipper, report, setup as setup_router
+from app.routers import auto as auto_router, health, clipper, report, setup as setup_router
 from app.services import claude_models
 from app.services.browser import BrowserManager
 from app.utils.local_only import LocalOnly
@@ -84,9 +84,11 @@ async def lifespan(app: FastAPI):
         logger.info(f"Opening browser: {url}")
         webbrowser.open(url)
 
-    watcher = asyncio.create_task(claude_models.watch())
+    from app.auto import daily
+    watchers = [asyncio.create_task(claude_models.watch()), asyncio.create_task(daily.watch())]
     yield
-    watcher.cancel()
+    for w in watchers:
+        w.cancel()
     await browser_manager.stop()
     logger.info("Application stopped")
 
@@ -110,6 +112,7 @@ async def ping():
     return {"app": "TheBellNewsClipper", "pid": os.getpid()}
 
 app.include_router(setup_router.router)
+app.include_router(auto_router.router)
 app.include_router(report.router)
 app.include_router(clipper.router)
 
@@ -130,9 +133,20 @@ async def index(request: Request):
         "date_to_str": date_to.strftime("%Y-%m-%dT%H:%M"),
         "sessions": sessions,
         "pending_review": load_pending_review(),
+        "auto": _auto_overview(),
         "watchlist": _watchlist_summary(),
         "crawl_groups": {g["name"]: g for g in sections.overview()},
     })
+
+
+def _auto_overview() -> dict | None:
+    """The daily run in words (the home page shows its card from this)."""
+    try:
+        from app.auto import daily
+        return daily.overview()
+    except Exception as e:      # the home page must open regardless
+        logger.warning(f"자동 실행 상태 확인 실패: {type(e).__name__}: {e}")
+        return None
 
 
 def _watchlist_summary() -> dict:

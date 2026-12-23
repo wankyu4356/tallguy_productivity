@@ -19,6 +19,8 @@ class Gate:
     ok: bool
     detail: str = ""
     blocking: bool = True
+    # A failure that may well be gone in a quarter of an hour (no network).
+    passing: bool = False
 
     def as_dict(self) -> dict:
         return asdict(self)

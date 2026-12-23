@@ -808,6 +808,49 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .pending-review__go { font: 700 12px/18px var(--font-ui); color: var(--clay-d); }
 .pending-review.is-hint .pending-review__tag { background: var(--sky-soft); animation: none; }
 
+/* ---- the daily unattended run (home + settings) ------------------------- */
+.daily {
+    --c: var(--ink-3); --bg: var(--card);
+    display: flex; align-items: center; gap: 18px;
+    padding: 15px 18px; margin: 3px 9px 30px 3px;
+    background: var(--bg);
+    box-shadow: 0 -3px 0 0 var(--c), 0 3px 0 0 var(--c), -3px 0 0 0 var(--c), 3px 0 0 0 var(--c), var(--frame-drop);
+}
+.daily[data-tone="ok"] { --c: var(--leaf-d); --bg: var(--leaf-soft); }
+.daily[data-tone="warn"] { --c: var(--sun-d); --bg: var(--sun-soft); }
+.daily[data-tone="err"] { --c: var(--berry-d); --bg: var(--berry-soft); }
+.daily[data-tone="busy"] { --c: var(--clay-d); --bg: #fff; }
+.daily-icon { color: var(--c); }
+.daily[data-tone="busy"] .daily-icon { animation: hop 700ms steps(4) infinite; }
+.daily-main { flex: 1; min-width: 0; }
+.daily-title { margin: 0; font: 700 14px/21px var(--font-ui); }
+.daily-text { margin: 3px 0 0; font: 12px/18px var(--font-ui); color: var(--ink-2); overflow-wrap: anywhere; word-break: keep-all; }
+.daily-text:empty { display: none; }
+.daily-bar { margin-top: 9px; }
+.daily-bar .wait-bar { height: 15px; }
+.daily-bar .wait-bar-fill { background: repeating-linear-gradient(90deg, transparent 0 15px, rgba(43, 33, 24, .18) 15px 18px), var(--clay); }
+.daily-bar .wait-meta { margin-top: 9px; }
+.daily-acts { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
+.daily-acts:empty { display: none; }
+
+/* its settings: one switch, the time next to it, and what is true right now */
+.daily-switch { display: flex; align-items: center; gap: 18px; }
+.sched-state { margin: 3px 3px 15px; }
+.sched-state p + p { margin-top: 6px; }
+.sched-state a { font-weight: 700; }
+.trial { padding: 0 0 15px; box-shadow: inset 0 -3px 0 0 var(--line); }
+.trial-row { display: flex; align-items: center; gap: 18px; }
+.trial-row .setting-desc { flex: 1; min-width: 0; font: 12px/18px var(--font-ui); color: var(--ink-2); }
+.trial-out { margin: 12px 3px 0; font: 12px/18px var(--font-ui); }
+.trial-out .btn { margin-left: 9px; }
+.trial-out ul { margin: 6px 0 0; padding-left: 18px; color: var(--ink-2); }
+@media (max-width: 900px) {
+    .daily { flex-wrap: wrap; }
+    .daily-main { flex-basis: calc(100% - 60px); }
+    .daily-acts { width: 100%; }
+    .trial-row { flex-wrap: wrap; }
+}
+
 /* ---- process steps (home) ---------------------------------------------- */
 .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 33px; margin-top: 12px; }
 .step-card {

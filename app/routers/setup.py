@@ -141,6 +141,12 @@ def _reload() -> None:
     reload_settings(env_file())
 
 
+def save_values(updates: dict[str, str]) -> None:
+    """Write settings to .env and use them from now on."""
+    _write_env(updates)
+    _reload()
+
+
 def _mask(value: str) -> str:
     if not value:
         return ""
@@ -212,8 +218,11 @@ async def save_setup(body: SetupRequest):
         if body.ONBOARDED and not (updates["ANTHROPIC_API_KEY"] or settings.ANTHROPIC_API_KEY):
             return _bad("Claude API 키를 먼저 입력해 주세요.")
         updates["ONBOARDED"] = "true" if body.ONBOARDED else "false"
+    old_time = settings.AUTO_RUN_TIME
     _write_env(updates, clear)
     _reload()
+    if settings.AUTO_RUN_TIME != old_time:
+        await _follow_new_time()
     return {
         "ok": True,
         "status": "ok",
@@ -439,31 +448,48 @@ class ScheduleRequest(BaseModel):
     time: str | None = None
 
 
+async def _follow_new_time() -> None:
+    """The set time changed: a run that is on moves to it."""
+    from app.auto import schedule
+    if schedule.available() and schedule.enabled():
+        await asyncio.to_thread(schedule.turn_on)
+
+
+async def _schedule_view(status: dict | None = None) -> dict:
+    """What the switch shows: the daily run in words, and what the Task
+    Scheduler says about it."""
+    from app.auto import daily, schedule
+    from app.utils import autostart
+    status = status or await asyncio.to_thread(schedule.status)
+    if status["enabled"] and not status["error"] and not status["registered"]:
+        # Someone or something removed the tasks: put them back.
+        await asyncio.to_thread(schedule.sync)
+        status = await asyncio.to_thread(schedule.status)
+    view = await asyncio.to_thread(daily.overview)
+    return {"ok": True, **view, "registered": status["registered"], "problem": status["problem"],
+            "autostart": autostart.is_enabled()}
+
+
 @router.get("/api/setup/schedule")
 async def schedule_status():
-    from app.auto import schedule
-    return await asyncio.to_thread(schedule.status)
+    return await _schedule_view()
 
 
 @router.post("/api/setup/schedule")
 async def set_schedule(body: ScheduleRequest):
+    """Turn the daily run on or off, at `time` if given."""
     from app.auto import schedule
 
     run_time = (body.time or "").strip()
     if run_time:
         if not _TIME_RE.match(run_time):
             return _bad("자동 클리핑 시각은 24시간 HH:MM 형식이에요 (예: 10:10).")
-        _write_env({"AUTO_RUN_TIME": run_time})
-        _reload()
-    if sys.platform != "win32":
+        save_values({"AUTO_RUN_TIME": run_time})
+    if not schedule.available():
         return _bad("자동 클리핑 예약은 Windows에서만 할 수 있어요.")
-    lines = await asyncio.to_thread(
-        schedule.install if body.enabled else schedule.uninstall,
-        *((settings.AUTO_RUN_TIME,) if body.enabled else ()))
-    ok = all(not line.startswith("실패") for line in lines)
-    for line in lines:
-        logger.info(f"자동 클리핑 예약: {line}")
-    return {"ok": ok, "lines": lines, **(await asyncio.to_thread(schedule.status))}
+    status = await asyncio.to_thread(schedule.turn_on if body.enabled else schedule.turn_off)
+    logger.info(f"매일 자동 실행: {'켬 · 평일 ' + settings.AUTO_RUN_TIME if body.enabled else '끔'}")
+    return await _schedule_view(status)
 
 
 class ToggleRequest(BaseModel):

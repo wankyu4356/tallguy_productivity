@@ -9,7 +9,7 @@
     <link rel="preload" href="/static/fonts/galmuri/Galmuri11.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="/static/fonts/galmuri/Galmuri11-Bold.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="/static/fonts/galmuri/Galmuri14.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="/static/css/style.css?v=20261218h">
+    <link rel="stylesheet" href="/static/css/style.css?v={{ asset_version }}">
     <script>
         /* The splash plays once per browser session, and never with reduced motion. */
         try {
@@ -62,8 +62,8 @@
 
     <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
-    <script src="/static/js/clawd.js?v=20261218h"></script>
-    <script src="/static/js/app.js?v=20261218h"></script>
+    <script src="/static/js/clawd.js?v={{ asset_version }}"></script>
+    <script src="/static/js/app.js?v={{ asset_version }}"></script>
     {% block scripts %}{% endblock %}
 </body>
 </html>

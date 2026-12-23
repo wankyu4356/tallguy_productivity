@@ -33,9 +33,12 @@ BANNER = r"""
 
 def find_free_port(preferred: int = 8000, attempts: int = 60) -> int:
     """Return a bindable localhost port, starting from `preferred`."""
+    # On Windows SO_REUSEADDR means "even if another program is using it", so a
+    # taken port would look free. Exclusive is what asks the right question.
+    option = getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR)
     for port in range(preferred, preferred + attempts):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.setsockopt(socket.SOL_SOCKET, option, 1)
             try:
                 sock.bind(("127.0.0.1", port))
                 return port
@@ -62,27 +65,6 @@ def _pause_on_exit(message: str = "") -> None:
         input("\n종료하려면 Enter 키를 누르세요...")
     except (EOFError, KeyboardInterrupt):
         pass
-
-
-def _first_time(flag: str) -> bool:
-    """True the first time `flag` is asked about on this PC."""
-    import json
-
-    from app.config import settings
-    path = settings.STATE_DIR / "ui.json"
-    try:
-        flags = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        flags = {}
-    if flags.get(flag):
-        return False
-    flags[flag] = True
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(flags), encoding="utf-8")
-    except OSError:
-        pass
-    return True
 
 
 def _run_cli(argv: list[str]) -> int | None:
@@ -218,7 +200,7 @@ def main() -> int:
         instance.publish(port)
 
     hint = None
-    if not background and _first_time("tray_hint"):
+    if not background and tray.first_time("tray_hint"):
         hint = "트레이에서 실행 중이에요. Clawd 아이콘을 누르면 다시 열려요."
     try:
         icon = tray.Tray(url, on_quit=lambda: setattr(server, "should_exit", True))
