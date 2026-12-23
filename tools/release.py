@@ -2,8 +2,8 @@
 """Publish the installer in dist/ as the release of the version in
 app/version.py, unless that version is out already.
 
-The last step of .github/workflows/windows.yml, which has built the file and
-tried it out by then. Needs the gh command and a token that may write releases.
+Comes after .github/workflows/windows.yml, which has built the file and tried
+it out. Needs the gh command and a token that may write releases.
 """
 from __future__ import annotations
 
@@ -49,7 +49,8 @@ def main() -> int:
     if not SETUP.is_file():
         print(f"{SETUP} is missing")
         return 1
-    commit = os.environ.get("GITHUB_SHA", "")
+    commit = os.environ.get("GITHUB_SHA") or subprocess.run(
+        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=ROOT).stdout.strip()
     create = ["release", "create", TAG, str(SETUP), "--title", f"더벨 News Clipper {VERSION}", "--notes", notes(commit)]
     r = gh(*create, "--target", commit)
     if r.returncode != 0:

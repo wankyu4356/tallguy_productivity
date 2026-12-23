@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from fnmatch import fnmatch
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ import launcher
 from app.auto import schedule
 from app.config import SECRET_FIELDS, settings
 from app.routers import update as update_router
+from app.services import brand_fonts
 from app.utils import autostart, farewell, instance, procs, secrets, updater
 from app.version import CHANGES, VERSION
 
@@ -161,8 +163,12 @@ def test_deleting_the_data_names_everything_the_app_writes_except_reports():
     fields = Settings.model_fields
     folders = {Path(str(fields[name].default)).name for name in
                ("STATE_DIR", "LOG_DIR", "BROWSER_PROFILE_DIR", "AUTO_PROFILE_DIR")}
-    deleted = set(re.findall(r"DelTree\(Root \+ '\\(\w+)'", SCRIPT))
-    assert deleted == folders | {"eval", "fonts"}
+    whole = set(re.findall(r"DelTree\(Root \+ '\\(\w+)'", SCRIPT))
+    # Names that a folder picked for the app may have had before: only our files go.
+    ours = dict(re.findall(r"Clear\(Root \+ '\\(\w+)', '([^']+)'\)", SCRIPT))
+    assert whole | set(ours) == folders | {"eval", "fonts"}
+    assert ours["logs"] == "*.log"
+    assert all(fnmatch(name, ours["fonts"]) for name in brand_fonts.WANTED.values())
     kept = {Path(str(fields[name].default)).name for name in ("OUTPUT_DIR", "ARCHIVE_DIR")}
     assert kept == set(re.findall(r"RemoveDir\(Root \+ '\\(\w+)'\)", SCRIPT))    # only when empty
 

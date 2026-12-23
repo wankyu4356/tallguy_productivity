@@ -33,12 +33,6 @@ for pkg in ("selenium", "reportlab", "docx", "openpyxl"):
         datas += collect_data_files(pkg)
     except Exception:
         pass
-# selenium brings its helper program for every system, each in a folder of its
-# own ("windows", "macos", "linux-x86_64", ...); one is enough.
-MINE = "windows" if WINDOWS else "macos" if sys.platform == "darwin" else "linux"
-datas = [(src, dest) for src, dest in datas
-         if not Path(src).name.startswith("selenium-manager")
-         or Path(src).parent.name == "common" or Path(src).parent.name.startswith(MINE)]
 
 # --- Imports PyInstaller can't see through dynamic dispatch ----------------
 # Every module of ours, so that a new one can never be missing from a build.
@@ -109,6 +103,13 @@ a = Analysis(
     noarchive=False,       # keep modules inside the packed archive
     optimize=2,            # -OO: strip docstrings + asserts from bytecode
 )
+# selenium brings its helper program for every system, each in a folder of its
+# own ("windows", "macos", "linux-x86_64", ...); one is enough. Only here,
+# because PyInstaller adds selenium's files by itself as well.
+MINE = "windows" if WINDOWS else "macos" if sys.platform == "darwin" else "linux"
+a.datas = [entry for entry in a.datas
+           if not Path(entry[0]).name.startswith("selenium-manager")
+           or Path(entry[0]).parent.name == "common" or Path(entry[0]).parent.name.startswith(MINE)]
 pyz = PYZ(a.pure)
 
 icon = ROOT / "app" / "static" / "img" / "thebell.ico"

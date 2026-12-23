@@ -623,6 +623,8 @@ def by_hand() -> None:
     app.call("/api/setup/schedule", {"enabled": True, "time": "10:10"})
 
     step("removing it by hand, settings and records too")
+    theirs = place / "logs" / "내 메모.txt"
+    theirs.write_text("not the app's", encoding="utf-8")
     process = subprocess.Popen([str(next(place.glob("unins*.exe")))])
     box = screen.box("제거할까요")
     ok("it asks first", box, shown(screen))
@@ -641,9 +643,12 @@ def by_hand() -> None:
     if ok("it says that it is done", box, shown(screen)):
         screen.picture("10_removed", box)
         screen.answer(box, 1 if screen.u.GetDlgItem(box, 1) else 2)
-    until(lambda: not place.exists(), 30)
-    ok("nothing of it is left", not place.exists() and not saved_secrets() and not task(TASK_RUN),
-       (sorted(p.name for p in place.rglob("*"))[:20] if place.exists() else "", saved_secrets(), task(TASK_RUN)[:200]))
+
+    def left() -> list[Path]:
+        return [p for p in place.rglob("*") if p.is_file()]
+    until(lambda: left() == [theirs], 30)
+    ok("nothing of it is left, only the one file that is not the app's",
+       left() == [theirs] and not saved_secrets() and not task(TASK_RUN), (left()[:20], saved_secrets(), task(TASK_RUN)[:200]))
     ok("the reports of the earlier copy are", (earlier / "archive/2026-01-02/보고서.pdf").is_file())
 
 

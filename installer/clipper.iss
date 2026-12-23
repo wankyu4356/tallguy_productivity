@@ -482,6 +482,13 @@ begin
   Kill(Copies, Path);
 end;
 
+{ Out of a folder whose name the person may have used as well, only what is ours. }
+procedure Clear(Path, Ours: String);
+begin
+  DelTree(Path + '\' + Ours, False, True, False);
+  RemoveDir(Path);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
@@ -510,8 +517,8 @@ begin
       DeleteFile(Root + '\.env');
       DelTree(Root + '\state', True, True, True);
       DelTree(Root + '\eval', True, True, True);
-      DelTree(Root + '\logs', True, True, True);
-      DelTree(Root + '\fonts', True, True, True);
+      Clear(Root + '\logs', '*.log');
+      Clear(Root + '\fonts', 'AnthropicSerif-*.ttf');
       DelTree(Root + '\browser_profile', True, True, True);
       DelTree(Root + '\browser_profile_auto', True, True, True);
       RemoveDir(Root + '\archive');       { these two only when empty }
