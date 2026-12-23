@@ -49,3 +49,9 @@ def data_path(*parts: str) -> Path:
 def env_file() -> Path:
     """Location of the .env file the user edits."""
     return app_dir() / ".env"
+
+
+def licenses_file() -> Path:
+    """The licences of what others made and this app carries (tools/licenses.py).
+    A build has it; running from source carries nothing."""
+    return resource_path("licenses.txt")

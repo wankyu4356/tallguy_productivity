@@ -84,10 +84,10 @@ Windows **설정 → 앱 → 설치된 앱**에서 제거합니다. 매일 자�
 
 1. 코드를 고치고 `app/version.py`의 `VERSION`을 올립니다 (예: `1.0.0` → `1.1.0`)
 2. 커밋해서 올리면 GitHub Actions(`.github/workflows/windows.yml`)가 실제 Windows에서 설치 파일을 만들고,
-   설치 → 자동 실행 → 업데이트 → 제거까지 돌려 봅니다. 통과한 설치 파일은 그 실행의 결과물 `installer`에 남습니다
-3. 그 파일을 배포 페이지에 릴리스로 올립니다 (`dist`에 두고 `python tools/release.py`)
-4. 쓰고 있는 PC에는 몇 시간 안에 "새 버전이 나왔어요"가 뜹니다
+   설치 → 자동 실행 → 업데이트 → 제거까지 돌려 본 다음, 통과하면 배포 페이지에 올립니다
+3. 쓰고 있는 PC에는 몇 시간 안에 "새 버전이 나왔어요"가 뜹니다
 
+`VERSION`을 올리지 않은 커밋은 시험만 하고 배포하지 않습니다.
 바뀐 점은 `app/version.py`의 `CHANGES`에 한 줄씩 적습니다 — 앱의 업데이트 화면에 그대로 나옵니다.
 
 ### 내 PC에서 직접 만들기
@@ -390,8 +390,12 @@ Claude 모델은 버전마다 이름이 따로 있고, 옛 버전은 예고된 �
 Windows의 '애니메이션 효과 끄기'(움직임 줄이기)를 켜 두면 화면 효과와 Clawd의 움직임이 모두 멈춥니다.
 
 글꼴: [Galmuri](https://github.com/quiple/galmuri) © Lee Minseo — SIL Open Font License 1.1
-(`app/static/fonts/galmuri/OFL.md`), 보고서 대체 세리프 [Newsreader](https://github.com/productiontype/Newsreader) © Production Type — SIL Open Font License 1.1
+(`app/static/fonts/galmuri/OFL.md`), 보고서 본문 [나눔글꼴](https://hangeul.naver.com) © NAVER — SIL Open Font License 1.1
+(`app/static/fonts/OFL-Nanum.txt`), 보고서 대체 세리프 [Newsreader](https://github.com/productiontype/Newsreader) © Production Type — SIL Open Font License 1.1
 (`app/static/fonts/serif/OFL-Newsreader.txt`)
+
+설치 파일에 함께 들어가는 오픈소스 프로그램과 글꼴의 라이선스 전문은 빌드할 때 `tools/licenses.py`가 모아 넣습니다.
+앱에서는 **설정 → 업데이트 → 오픈소스 라이선스**에서 볼 수 있습니다.
 
 ---
 

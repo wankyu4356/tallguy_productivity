@@ -4,9 +4,8 @@
 #   app       build the installer, then play the app's life through on this
 #             machine: install, daily run by the Task Scheduler, update, a failed
 #             update, removal (tools/windows_check.py)
-#
-# Nothing is published from here: the installer that passed is kept with the run,
-# under "installer".
+#   publish   when both pass and app/version.py names a version that has not been
+#             released yet, release it. The app finds it there and updates itself.
 name: Windows
 
 on:
@@ -80,3 +79,20 @@ jobs:
           name: installer
           path: dist/TheBellNewsClipper_Setup_*.exe
           compression-level: 0
+
+  publish:
+    needs: [tests, app]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v5
+        with:
+          name: installer
+          path: dist
+      - name: Release app/version.py's version, unless it is out already
+        run: python3 tools/release.py
+        env:
+          GH_TOKEN: ${{ github.token }}

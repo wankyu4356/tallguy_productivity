@@ -9,12 +9,13 @@ import asyncio
 import threading
 
 from fastapi import APIRouter
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from app.config import settings
 from app.utils import instance, updater
 from app.utils.logging import get_logger
+from app.utils.paths import licenses_file
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -97,6 +98,13 @@ async def install(body: InstallRequest):
         return _bad("이미 업데이트하고 있어요.", 409)
     logger.info(f"[업데이트] {s['version']} → {body.version} 시작")
     return await asyncio.to_thread(_view)
+
+
+@router.get("/licenses")
+async def licenses():
+    if not licenses_file().is_file():
+        return PlainTextResponse("소스로 실행 중이에요. 라이선스는 각 패키지에 들어 있어요.", status_code=404)
+    return FileResponse(licenses_file(), media_type="text/plain; charset=utf-8")
 
 
 class QuitRequest(BaseModel):

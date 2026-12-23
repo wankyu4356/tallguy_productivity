@@ -476,7 +476,7 @@
                     <span data-pxi="download" data-s="3"></span>
                     <div>
                         <h2 id="update-title">업데이트</h2>
-                        <p>지금 쓰는 버전은 {{ app_version }}이에요.</p>
+                        <p>지금 쓰는 버전은 {{ app_version }}이에요.{% if has_licenses %} <a href="/licenses" target="_blank" rel="noopener">오픈소스 라이선스</a>{% endif %}</p>
                     </div>
                 </div>
                 <div class="note" id="update-state" role="status"></div>
