@@ -11,3 +11,21 @@ output/*
 *.log
 .pytest_cache/
 browser_profile/
+browser_profile_auto/
+eval/
+logs/
+archive/
+state/
+# PyInstaller writes this when run without our spec
+/TheBellNewsClipper.spec
+pyarmor.bug.log
+
+# Team workbooks (e.g. the clipping search-query sheet) are internal — never commit them.
+*.xlsx
+*.xls
+
+# Anthropic Serif is Anthropic's typeface: drop it in fonts_local/ to use it,
+# never commit it (this repository is public). See app/services/brand_fonts.py.
+fonts_local/
+/fonts/
+app/static/fonts/brand/

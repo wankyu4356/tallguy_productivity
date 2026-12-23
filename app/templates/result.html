@@ -1,81 +1,68 @@
 {% extends "base.html" %}
 {% block title %}결과 - 더벨 News Clipper{% endblock %}
 {% block content %}
-<div class="container">
-    <h1>클리핑 완료</h1>
-
+<div class="container container--narrow">
     {% if session.status.value == 'done' %}
-    <div class="card download-area">
-        <h2>다운로드</h2>
-        <p style="margin-bottom: 20px; color: var(--text-light);">
-            {{ session.selected_ids | length }}개 기사가 클리핑되었습니다.
-        </p>
-        <a href="/api/download/{{ session.session_id }}" class="btn btn-primary">
-            ZIP 파일 다운로드
-        </a>
+    <div class="card">
+        <div class="result-stage">
+            <div class="clawd-stage" data-clawd="wander" data-clawd-scale="4" data-clawd-primary data-clawd-hat="party"
+                 data-clawd-x="0.5" data-clawd-sky="120"
+                 data-clawd-tips="오늘도 수고 많으셨어요!|ZIP 안에 PDF와 목차 DOCX가 들어 있어요.|내일도 같이 해요. 폴짝!"></div>
+            <p class="eyebrow"><span data-pxi="star"></span> STAGE CLEAR</p>
+            <h1>클리핑이 완료됐어요</h1>
+            <p>총 <strong>{{ session.selected_ids | length }}개</strong> 기사를 한 권으로 정리했습니다.</p>
+            <a href="/api/download/{{ session.session_id }}" class="btn btn-primary btn-lg" id="btn-download">
+                <span data-pxi="download"></span> ZIP 파일 다운로드
+            </a>
+        </div>
     </div>
 
-    {% if session.classification %}
+{% if session.classification %}
+    {% set titles = {} %}
+    {% for a in session.articles_with_content %}{% set _ = titles.update({a.info.id: a.info.title}) %}{% endfor %}
+    {% macro article_list(ids) %}
+        {% if ids %}
+        <ul>
+            {% for aid in ids %}{% if aid in titles %}<li class="cat-3">{{ titles[aid] }}</li>{% endif %}{% endfor %}
+        </ul>
+        {% endif %}
+    {% endmacro %}
+    {#- Same layout as the Word and PDF contents: every category, but only the
+        subcategories and items that hold an article, lettered in that order. -#}
     <div class="card">
-        <h2>분류 구조</h2>
+        <h2 class="card-title"><span data-pxi="doc"></span> 이렇게 분류했어요</h2>
         <ul class="classification-tree">
             {% for cat in session.classification.categories %}
+            {% set subs = [] %}
+            {% for sub in cat.subcategories %}
+                {% set ns = namespace(n=sub.articles | select("in", titles) | list | length) %}
+                {% for si in sub.sub_items %}{% set ns.n = ns.n + (si.articles | select("in", titles) | list | length) %}{% endfor %}
+                {% if ns.n %}{% set _ = subs.append(sub) %}{% endif %}
+            {% endfor %}
+            {% set own = cat.articles | select("in", titles) | list %}
             <li class="cat-1">{{ loop.index }}. {{ cat.name }}
-                {% if cat.articles %}
+                {% if subs %}
                 <ul>
-                    {% for aid in cat.articles %}
-                    {% set article = None %}
-                    {% for a in session.articles_with_content %}
-                        {% if a.info.id == aid %}
-                            {% set article = a %}
-                        {% endif %}
-                    {% endfor %}
-                    {% if article %}
-                    <li class="cat-3">{{ article.info.title }}</li>
-                    {% endif %}
-                    {% endfor %}
-                </ul>
-                {% endif %}
-
-                {% if cat.subcategories %}
-                <ul>
-                    {% for sub in cat.subcategories %}
-                    <li class="cat-2">{{ "ABCDEFG"[loop.index0] }}. {{ sub.name }}
-                        {% if sub.articles %}
+                    {% for sub in subs %}
+                    <li class="cat-2">{{ "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[loop.index0] }}. {{ sub.name }}
+                        {% set items = [] %}
+                        {% for si in sub.sub_items %}{% if si.articles | select("in", titles) | list %}{% set _ = items.append(si) %}{% endif %}{% endfor %}
+                        {% if items %}
                         <ul>
-                            {% for aid in sub.articles %}
-                            <li class="cat-3">
-                                {% for a in session.articles_with_content %}
-                                    {% if a.info.id == aid %}{{ a.info.title }}{% endif %}
-                                {% endfor %}
-                            </li>
-                            {% endfor %}
-                        </ul>
-                        {% endif %}
-
-                        {% if sub.sub_items %}
-                        <ul>
-                            {% for si in sub.sub_items %}
+                            {% for si in items %}
                             <li class="cat-2">- {{ si.name }}
-                                {% if si.articles %}
-                                <ul>
-                                    {% for aid in si.articles %}
-                                    <li class="cat-3">
-                                        {% for a in session.articles_with_content %}
-                                            {% if a.info.id == aid %}{{ a.info.title }}{% endif %}
-                                        {% endfor %}
-                                    </li>
-                                    {% endfor %}
-                                </ul>
-                                {% endif %}
+                                {{ article_list(si.articles) }}
                             </li>
                             {% endfor %}
                         </ul>
                         {% endif %}
+                        {{ article_list(sub.articles) }}
                     </li>
                     {% endfor %}
                 </ul>
                 {% endif %}
+                {{ article_list(own) }}
+                {% if not subs and not own %}<p class="cat-empty">해당 기사 없음</p>{% endif %}
             </li>
             {% endfor %}
         </ul>
@@ -84,19 +71,23 @@
 
     {% elif session.status.value == 'error' %}
     <div class="card">
-        <h2 style="color: var(--error);">오류 발생</h2>
-        <p>{{ session.error }}</p>
+        <div class="result-stage">
+            <div class="clawd-stage" data-clawd="idle" data-clawd-scale="4" data-clawd-primary data-clawd-x="0.5"></div>
+            <h1>문제가 생겼어요</h1>
+        </div>
+        <div class="note note--err"><span data-pxi="warn"></span><p>{{ session.error }}</p></div>
     </div>
     {% else %}
     <div class="card">
-        <p>아직 진행 중입니다. <a href="/progress/{{ session.session_id }}">진행 상황 확인</a></p>
+        <div class="empty"><span data-pxi="clock" data-s="4"></span>아직 진행 중이에요.<br><a href="/progress/{{ session.session_id }}">진행 상황 보기</a></div>
     </div>
     {% endif %}
 
-    <div style="display: flex; justify-content: center; gap: 12px; margin-top: 20px; flex-wrap: wrap;">
-        <a href="/review-index/{{ session.session_id }}" class="btn" onclick="return goBack(event, 'review_ready')">Index 검수로 돌아가기</a>
-        <a href="/review/{{ session.session_id }}" class="btn" onclick="return goBack(event, 'crawl_done')">기사 선택으로 돌아가기</a>
-        <a href="/" class="btn btn-primary">새 클리핑 시작</a>
+    <div class="action-bar">
+        <a href="/review-index/{{ session.session_id }}" class="btn btn-sm btn-ghost" onclick="return goBack(event, 'review_ready')">목차 검수로</a>
+        <a href="/review/{{ session.session_id }}" class="btn btn-sm btn-ghost" onclick="return goBack(event, 'crawl_done')">기사 선택으로</a>
+        <span class="spacer"></span>
+        <a href="/" class="btn btn-primary"><span data-pxi="play"></span> 새 클리핑 시작</a>
     </div>
 </div>
 {% endblock %}
@@ -117,13 +108,21 @@ async function goBack(event, targetStatus) {
         if (res.ok) {
             window.location.href = href;
         } else {
-            const data = await res.json();
-            alert('오류: ' + (data.detail || '되돌리기 실패'));
+            const data = await res.json().catch(() => ({}));
+            UI.alert('오류: ' + (data.detail || '되돌리기 실패'), { mood: 'sad' });
         }
     } catch (e) {
-        alert('오류: ' + e.message);
+        UI.alert('오류: ' + e.message, { mood: 'sad' });
     }
     return false;
 }
+
+{% if session.status.value == 'done' %}
+// A little party once the page is up (after the splash, if it is showing).
+setTimeout(() => clawdSay('cheer', { big: true, text: '완성! 수고하셨어요!' }), 700);
+document.getElementById('btn-download').addEventListener('click', () => clawdSay('love', { text: '다운로드 시작!' }));
+{% elif session.status.value == 'error' %}
+setTimeout(() => clawdSay('dizzy', { text: '앗, 어딘가 꼬였어요…' }), 600);
+{% endif %}
 </script>
 {% endblock %}

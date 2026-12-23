@@ -1,49 +1,44 @@
 {% extends "base.html" %}
 {% block title %}진행 상황 - 더벨 News Clipper{% endblock %}
 {% block content %}
-<div class="container">
-    <h1>PDF 생성 진행 상황</h1>
+<div class="container container--narrow">
+    <p class="eyebrow"><span class="blink">▶</span> NOW WORKING</p>
+    <h1>열심히 만들고 있어요</h1>
+    <p class="page-sub">기사 본문을 모으고 AI가 분류하는 중입니다. 다른 창에서 일하셔도 끝나면 알려 드려요.</p>
 
-    <div class="card">
-        <h2>현재 상태: <span id="current-status">{{ session.status.value }}</span></h2>
+    <div class="card" style="margin-top: 30px;">
+        <div class="track" aria-hidden="true">
+            <div class="clawd-stage" data-clawd="track" data-clawd-scale="3" data-clawd-primary data-clawd-x="0"></div>
+            <span class="track-flag" data-pxi="flag" data-s="3"></span>
+            <div class="track-line"></div>
+        </div>
+        <div id="wait-mount" style="margin-bottom: 24px;"></div>
+        <div class="card-head">
+            <h2 class="card-title" style="margin: 0;"><span data-pxi="star"></span> 진행 단계</h2>
+            <span class="spacer"></span>
+            <span class="badge badge-{{ session.status.value }}" id="current-status">{{ session.status | status_label }}</span>
+        </div>
 
         <ul class="progress-steps" id="progress-steps">
-            <li class="progress-step step-pending" id="step-fetch">
-                <div class="step-icon">1</div>
-                <span>기사 본문 수집 및 PDF 생성</span>
-            </li>
-            <li class="progress-step step-pending" id="step-classify">
-                <div class="step-icon">2</div>
-                <span>AI 분류</span>
-            </li>
-            <li class="progress-step step-pending" id="step-merge">
-                <div class="step-icon">3</div>
-                <span>PDF 합본</span>
-            </li>
-            <li class="progress-step step-pending" id="step-docx">
-                <div class="step-icon">4</div>
-                <span>DOCX 목차 생성</span>
-            </li>
-            <li class="progress-step step-pending" id="step-zip">
-                <div class="step-icon">5</div>
-                <span>ZIP 패키징</span>
-            </li>
+            <li class="progress-step step-pending" id="step-fetch"><div class="step-icon">1</div><span>본문 수집 · PDF</span></li>
+            <li class="progress-step step-pending" id="step-classify"><div class="step-icon">2</div><span>AI 분류</span></li>
+            <li class="progress-step step-pending" id="step-merge"><div class="step-icon">3</div><span>PDF 합본</span></li>
+            <li class="progress-step step-pending" id="step-docx"><div class="step-icon">4</div><span>DOCX 목차</span></li>
+            <li class="progress-step step-pending" id="step-zip"><div class="step-icon">5</div><span>ZIP 포장</span></li>
         </ul>
     </div>
 
     <div class="card">
-        <h2>실시간 로그</h2>
-        <div class="log-area" id="log-area">
+        <h2 class="card-title"><span data-pxi="doc"></span> 실시간 로그</h2>
+        <div class="log-area" id="log-area" role="log">
             {% for msg in session.progress_messages %}
             <p class="log-info">{{ msg }}</p>
             {% endfor %}
         </div>
     </div>
 
-    <div id="done-area" style="display: none; text-align: center; margin-top: 20px;">
-        <a href="/result/{{ session.session_id }}" class="btn btn-primary" style="font-size: 16px; padding: 12px 32px;">
-            결과 확인 및 다운로드
-        </a>
+    <div id="done-area" class="done-area" style="display: none;">
+        <a href="/result/{{ session.session_id }}" class="btn btn-primary btn-lg btn-block"><span data-pxi="download"></span> 결과 확인하고 다운로드</a>
     </div>
 </div>
 {% endblock %}
@@ -60,17 +55,34 @@ function updateStep(stepName, status) {
     if (!el) return;
     el.className = `progress-step step-${status}`;
     if (status === 'done') {
-        el.querySelector('.step-icon').textContent = '\u2713';
+        const icon = el.querySelector('.step-icon');
+        icon.innerHTML = PixelIcons.svg('check', 2);
     }
 }
 
-// Connect to SSE for real-time progress
-const evtSource = new EventSource(`/api/progress/${SESSION_ID}`);
+WaitUX.mount(document.getElementById('wait-mount'));
+WaitUX.start('준비 중');
+
+// The log so far is already on the page; the stream sends only what comes
+// after it (it used to replay everything, so each line showed twice).
+const SHOWN = {{ session.progress_messages | length }};
+const evtSource = new EventSource(`/api/progress/${SESSION_ID}?since=${SHOWN}`);
+
+evtSource.addEventListener('state', function(event) {
+    try { WaitUX.onState(JSON.parse(event.data)); } catch (e) { /* ignore */ }
+});
+
+// Opened part-way through: the steps catch up with what already happened.
+logArea.querySelectorAll('p').forEach(p => applyStep(p.textContent));
+logArea.scrollTop = logArea.scrollHeight;
 
 evtSource.onmessage = function(event) {
     const msg = event.data;
     appendLog('log-area', msg, 'info');
+    applyStep(msg);
+};
 
+function applyStep(msg) {
     // Update steps based on message content
     if (msg.includes('Step 1') || msg.includes('기사 수집') || msg.includes('PDF 생성')) {
         updateStep('fetch', 'active');
@@ -94,14 +106,18 @@ evtSource.onmessage = function(event) {
     if (msg.includes('모든 작업 완료')) {
         steps.forEach(s => updateStep(s, 'done'));
     }
-};
+}
 
 evtSource.addEventListener('done', function(event) {
     evtSource.close();
     const status = event.data;
-    document.getElementById('current-status').textContent = status;
+    const st = document.getElementById('current-status');
+    st.textContent = statusLabel(status);
+    st.className = 'badge badge-' + status;
 
     if (status === 'review_ready') {
+        WaitUX.finish(true, '분류 완료!');
+        WaitUX.notify('AI 분류가 끝났어요', '목차를 확인해 주세요.');
         updateStep('fetch', 'done');
         updateStep('classify', 'done');
         appendLog('log-area', 'AI 분류 완료! 검수 페이지로 이동합니다...', 'success');
@@ -109,16 +125,25 @@ evtSource.addEventListener('done', function(event) {
             window.location.href = `/review-index/${SESSION_ID}`;
         }, 1000);
     } else if (status === 'done') {
+        WaitUX.finish(true, '모두 완료!');
+        WaitUX.notify('클리핑이 완성됐어요', 'ZIP 파일을 내려받으세요.');
         steps.forEach(s => updateStep(s, 'done'));
         document.getElementById('done-area').style.display = 'block';
         appendLog('log-area', '모든 작업이 완료되었습니다!', 'success');
+    } else if (status === 'crawl_done' || status === 'recommend_done') {
+        // A collection run opened from the list: its next step is choosing.
+        WaitUX.finish(true, '수집 완료!');
+        appendLog('log-area', '기사 선택 페이지로 이동합니다...', 'success');
+        setTimeout(() => { window.location.href = `/review/${SESSION_ID}`; }, 1000);
     } else if (status === 'error') {
+        WaitUX.finish(false, '오류가 발생했어요');
         appendLog('log-area', '오류가 발생했습니다.', 'error');
     }
 });
 
 evtSource.onerror = function() {
     evtSource.close();
+    WaitUX.finish(false, '서버 연결이 끊겼어요');
     appendLog('log-area', '연결이 끊어졌습니다. 페이지를 새로고침하세요.', 'error');
 };
 </script>

@@ -1,0 +1,1566 @@
+{% extends "base.html" %}
+{% block title %}{% if wizard %}처음 설정{% else %}설정{% endif %} - 더벨 News Clipper{% endblock %}
+{% block content %}
+{% set known_models = model_choices | map('first') | list %}
+<div class="container" id="setup"
+     data-wizard="{{ 1 if wizard else 0 }}"
+     data-windows="{{ 1 if is_windows else 0 }}"
+     data-configured="{{ 1 if configured else 0 }}"
+     data-has-pw="{{ 1 if has_thebell_pw else 0 }}"
+     data-key-set="{{ 1 if device.set else 0 }}">
+
+    <div class="page-head">
+        <div>
+            {% if wizard %}
+            <p class="eyebrow"><span data-pxi="star"></span> FIRST RUN</p>
+            <h1>반가워요! 몇 가지만 준비할게요</h1>
+            <p class="page-sub">Claude 키 · 더벨 계정 · 기기 인증 파일 · 팀 엑셀 · 목차 업종 · 자동화 순서로 진행돼요. 3분이면 끝나요.</p>
+            {% else %}
+            <p class="eyebrow"><span data-pxi="gear"></span> SETTINGS</p>
+            <h1>설정</h1>
+            <p class="page-sub">바꿀 항목만 고쳐서 저장하세요. 저장된 키와 비밀번호는 화면에 다시 보여 드리지 않아요.</p>
+            {% endif %}
+        </div>
+        <div class="settings-only">
+            <a class="btn btn-sm" href="/setup?wizard=1"><span data-pxi="refresh"></span> 처음 설정 다시 하기</a>
+        </div>
+        {% if can_pick_folder %}
+        <div class="wz-only">
+            <button type="button" class="btn btn-sm" data-older-pick><span data-pxi="open"></span> 쓰던 설정 가져오기</button>
+        </div>
+        {% endif %}
+    </div>
+
+    <section class="card older" id="older" aria-labelledby="older-title" hidden>
+        <span data-pxi="box" data-s="3"></span>
+        <div class="older-main">
+            <h2 id="older-title" tabindex="-1">쓰던 설정을 가져올까요?</h2>
+            <p>전에 쓰던 클리퍼의 설정과 기록이 있어요. 가져오면 처음부터 다시 넣지 않아도 돼요. 예전 폴더는 그대로 남아요.</p>
+            <ul class="older-list" id="older-list"></ul>
+            <div class="result-line" id="older-result" role="status"></div>
+        </div>
+    </section>
+
+    <ol class="stepper wz-only" id="stepper" aria-label="설정 단계">
+        <li data-step="1"><button type="button" data-goto="1"><span class="st-dot">1</span><span class="st-label">Claude 연결</span></button></li>
+        <li data-step="2"><button type="button" data-goto="2"><span class="st-dot">2</span><span class="st-label">더벨 계정</span></button></li>
+        <li data-step="3"><button type="button" data-goto="3"><span class="st-dot">3</span><span class="st-label">기기 인증</span></button></li>
+        <li data-step="4"><button type="button" data-goto="4"><span class="st-dot">4</span><span class="st-label">관심 목록</span></button></li>
+        <li data-step="5"><button type="button" data-goto="5"><span class="st-dot">5</span><span class="st-label">목차 업종</span></button></li>
+        <li data-step="6"><button type="button" data-goto="6"><span class="st-dot">6</span><span class="st-label">자동화</span></button></li>
+        <li data-step="7"><button type="button" data-goto="7"><span class="st-dot">7</span><span class="st-label">완료</span></button></li>
+    </ol>
+
+    <div class="setup-grid">
+        <aside class="guide" aria-label="안내">
+            <div class="clawd-stage" data-clawd="idle" data-clawd-scale="4" data-clawd-primary data-clawd-x="0.5"
+                 data-clawd-tips="천천히 하셔도 돼요. 저는 기다리는 거 잘해요!|키나 비밀번호는 이 PC에만 저장돼요.|막히면 저를 불러 주세요. 폴짝!"></div>
+            <div class="guide-box">
+                <span class="guide-name">CLAWD</span>
+                <div class="guide-text" id="guide-text" aria-live="polite"></div>
+                <span class="guide-next" aria-hidden="true">▼</span>
+            </div>
+            <div class="guide-links settings-only">
+                <span class="env-path">설정 파일 · {{ env_path }}</span>
+            </div>
+        </aside>
+
+        <div class="panels">
+            <!-- 1 · Claude ------------------------------------------------------ -->
+            <form class="card panel" id="step-1" data-step="1" novalidate
+                  data-say="먼저 Claude API 키를 넣어 주세요.&#10;console.anthropic.com 의 API Keys 메뉴에서 만들 수 있어요.">
+                <div class="panel-head">
+                    <span data-pxi="robot" data-s="3"></span>
+                    <div>
+                        <div class="panel-step wz-only">STEP 1 / 6</div>
+                        <h2 tabindex="-1">Claude 연결</h2>
+                        <p>기사 추천과 목차 분류에 쓰는 Claude API 키와 모델이에요.</p>
+                    </div>
+                </div>
+
+                <div class="field">
+                    <label class="field-label" for="api-key">API 키
+                        <span class="opt" id="api-key-state">{% if configured %}· 저장됨 — 바꿀 때만 입력{% else %}· 필수{% endif %}</span>
+                    </label>
+                    <div class="input-row">
+                        <input type="password" id="api-key" name="api-key" autocomplete="off" spellcheck="false"
+                               placeholder="{{ api_key_masked if configured else 'sk-ant-로 시작하는 키' }}">
+                        <button type="button" class="btn btn-sm" data-reveal="api-key" aria-pressed="false" aria-label="API 키 보기">보기</button>
+                    </div>
+                    <div class="field-hint">
+                        {% if is_windows %}키는 Windows 자격 증명 관리자에 저장돼요.{% else %}키는 앱 폴더의 .env 파일에 저장돼요.{% endif %}
+                        다른 곳으로는 보내지 않아요.
+                    </div>
+                </div>
+
+                <div class="field">
+                    <div class="field-label" id="model-label">사용할 모델</div>
+                    <div class="choices" role="radiogroup" aria-labelledby="model-label">
+                        {% for id, name, desc in model_choices %}
+                        <label class="choice">
+                            <input type="radio" name="model" value="{{ id }}" {% if id == claude_model %}checked{% endif %}>
+                            <span class="choice-box">
+                                <span class="choice-name">{{ name }}</span>
+                                <span class="choice-desc">{{ desc }}</span>
+                                <span class="choice-cost" data-cost-for="{{ id }}">{{ cost.models[id].text if id in cost.models else '' }}</span>
+                            </span>
+                        </label>
+                        {% endfor %}
+                        <label class="choice">
+                            <input type="radio" name="model" value="custom" {% if claude_model not in known_models %}checked{% endif %}>
+                            <span class="choice-box">
+                                <span class="choice-name">직접 입력</span>
+                                <span class="choice-desc">목록에 없는 모델 ID를 쓸 때</span>
+                                <span class="choice-cost" data-cost-for="custom"></span>
+                            </span>
+                        </label>
+                    </div>
+                    <input type="text" id="model-custom" spellcheck="false" autocomplete="off" aria-label="모델 ID"
+                           placeholder="예: {{ default_model }}"
+                           value="{{ claude_model if claude_model not in known_models else '' }}"
+                           {% if claude_model in known_models %}hidden{% endif %} style="margin-top: 12px;">
+                </div>
+
+                <div class="setting-row">
+                    <div class="setting-main">
+                        <div class="setting-name" id="auto-model-name">새 버전이 나오면 알아서 바꾸기</div>
+                        <div class="setting-desc">하루 한 번 같은 계열의 새 버전을 찾아 샘플 기사와 지난번 확정 기사로 시험해 봐요. 결과가 괜찮고 단가가 오르지 않을 때만 바꿔요. 끄면 지금 버전을 종료될 때까지 그대로 써요.</div>
+                    </div>
+                    <label class="switch"><input type="checkbox" id="auto-model" aria-labelledby="auto-model-name"{% if claude_auto_update %} checked{% endif %}></label>
+                </div>
+                {% if configured %}
+                <div class="field settings-only" id="model-status">
+                    <div class="result-line is-{{ {'ok': 'ok', 'warn': 'err', 'error': 'err'}.get(model_status.kind, 'busy') }}" role="status">{{ model_status.name }} · {{ model_status.text }}</div>
+                    <div class="row" style="margin-top: 12px;">
+                        <button type="button" class="btn btn-sm" data-check><span data-pxi="refresh"></span> 지금 확인</button>
+                        {% if model_status.newer %}<button type="button" class="btn btn-sm" data-use="{{ model_status.newer.id }}">새 버전({{ model_status.newer.name }}) 쓰기</button>{% endif %}
+                        {% if model_status.undo %}<button type="button" class="btn btn-sm btn-ghost" data-use="{{ model_status.undo.id }}" data-stay>이전 버전({{ model_status.undo.name }}) 쓰기</button>{% endif %}
+                    </div>
+                </div>
+                {% endif %}
+
+                <div class="row">
+                    <button type="button" class="btn" id="btn-test"><span data-pxi="play"></span> 연결 테스트</button>
+                    <span class="result-line" id="test-result" role="status"></span>
+                </div>
+
+                <div class="panel-nav">
+                    <span class="spacer"></span>
+                    <button type="submit" class="btn btn-primary">{% if wizard %}다음 <span data-pxi="play"></span>{% else %}저장{% endif %}</button>
+                </div>
+                <div class="result-line" data-msg role="status"></div>
+            </form>
+
+            <!-- 2 · thebell account ----------------------------------------------- -->
+            <form class="card panel" id="step-2" data-step="2" novalidate autocomplete="on"
+                  data-say="다음은 더벨 계정이에요.&#10;넣어 두면 수집할 때 제가 대신 로그인해요. 비워 두셔도 괜찮아요!">
+                <div class="panel-head">
+                    <span data-pxi="person" data-s="3"></span>
+                    <div>
+                        <div class="panel-step wz-only">STEP 2 / 6 · 선택</div>
+                        <h2 tabindex="-1">더벨 계정</h2>
+                        <p>입력하면 기사 수집 때 자동으로 로그인해요. 비워 두면 열리는 브라우저 창에서 직접 로그인하면 돼요.</p>
+                    </div>
+                </div>
+                <div class="field">
+                    <label class="field-label" for="thebell-id">아이디</label>
+                    <input type="text" id="thebell-id" name="username" autocomplete="username" spellcheck="false"
+                           value="{{ thebell_id }}" placeholder="더벨 아이디">
+                </div>
+                <div class="field">
+                    <label class="field-label" for="thebell-pw">비밀번호
+                        <span class="opt" id="pw-state">{% if has_thebell_pw %}· 저장됨 — 바꿀 때만 입력{% endif %}</span>
+                    </label>
+                    <div class="input-row">
+                        <input type="password" id="thebell-pw" name="password" autocomplete="current-password"
+                               placeholder="{{ '••••••••' if has_thebell_pw else '비밀번호' }}">
+                        <button type="button" class="btn btn-sm" data-reveal="thebell-pw" aria-pressed="false" aria-label="비밀번호 보기">보기</button>
+                    </div>
+                    <div class="field-hint">
+                        {% if is_windows %}비밀번호는 Windows 자격 증명 관리자에 저장돼요.{% else %}비밀번호는 앱 폴더의 .env 파일에 저장돼요.{% endif %}
+                    </div>
+                </div>
+                <div class="panel-nav">
+                    <button type="button" class="btn btn-ghost wz-only" data-prev><span data-pxi="back"></span> 이전</button>
+                    <span class="spacer"></span>
+                    <button type="button" class="btn btn-ghost wz-only" data-skip>건너뛰기</button>
+                    <button type="submit" class="btn btn-primary">{% if wizard %}다음 <span data-pxi="play"></span>{% else %}저장{% endif %}</button>
+                </div>
+                <div class="result-line" data-msg role="status"></div>
+            </form>
+
+            <!-- 3 · device key file -------------------------------------------- -->
+            <form class="card panel" id="step-3" data-step="3" novalidate
+                  data-say="더벨은 등록된 PC에서만 로그인돼요.&#10;원래 PC의 인증 파일({{ device_file_name }})을 저한테 주세요. 냠!">
+                <div class="panel-head">
+                    <span data-pxi="lock" data-s="3"></span>
+                    <div>
+                        <div class="panel-step wz-only">STEP 3 / 6</div>
+                        <h2 tabindex="-1">기기 인증 파일</h2>
+                        <p>원래 쓰던 PC의 인증 파일을 올리면 이 PC에서도 같은 PC로 인식돼 로그인할 수 있어요.</p>
+                    </div>
+                </div>
+
+                <div class="key-status{{ ' is-set' if device.set }}" id="key-status">
+                    <span data-pxi="{{ 'check' if device.set else 'lock' }}" data-s="3" id="key-icon"></span>
+                    <div class="key-main">
+                        <strong id="key-title">{{ '인증 파일이 등록돼 있어요' if device.set else '아직 등록된 파일이 없어요' }}</strong>
+                        <span class="key-mask" id="key-mask">{% if device.set %}{{ device.masked }}{% if device.issued %} · 발급 {{ device.issued }}{% endif %}{% else %}{{ device_file_name }} 파일을 올려 주세요{% endif %}</span>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-danger" id="btn-key-delete"{% if not device.set %} hidden{% endif %}><span data-pxi="trash"></span> 삭제</button>
+                </div>
+
+                <div class="drop" id="drop">
+                    <span data-pxi="upload" data-s="4"></span>
+                    <strong>{{ device_file_name }} 파일을 여기로 끌어다 놓으세요</strong>
+                    <span>또는</span>
+                    <button type="button" class="btn btn-sm" id="btn-pick"><span data-pxi="folder"></span> 파일 고르기</button>
+                    <input type="file" id="key-file" accept=".tbl" hidden>
+                </div>
+                <div class="result-line" id="key-result" role="status"></div>
+
+                <div class="note" style="margin-top: 18px;">
+                    <span data-pxi="info"></span>
+                    <div>
+                        <p><strong>파일은 어디 있나요?</strong> 원래 PC에서 더벨 보안 프로그램(thebellCert)이 설치된 폴더, thebellCert.exe 바로 옆에 있어요. Windows 검색에 파일 이름을 넣어도 찾을 수 있어요.</p>
+                        <p>인증 파일은 비밀번호처럼 다뤄 주세요. 화면에는 앞뒤 몇 글자만 보여 드려요.</p>
+                    </div>
+                </div>
+                <div class="agent-line" id="agent-line"><span class="dot" id="agent-dot"></span><span id="agent-text">이 PC의 더벨 보안 프로그램을 확인하는 중…</span></div>
+
+                <div class="panel-nav wz-only">
+                    <button type="button" class="btn btn-ghost" data-prev><span data-pxi="back"></span> 이전</button>
+                    <span class="spacer"></span>
+                    <button type="button" class="btn btn-ghost" data-skip>건너뛰기</button>
+                    <button type="submit" class="btn btn-primary">다음 <span data-pxi="play"></span></button>
+                </div>
+            </form>
+
+            <!-- 4 · team watchlist --------------------------------------------- -->
+            <form class="card panel" id="step-4" data-step="4" novalidate
+                  data-say="팀의 뉴스 클리핑 검색식 엑셀을 주세요.&#10;피투자회사와 협업 운용사를 알아 두면 목차를 더 정확히 나눠요.">
+                <div class="panel-head">
+                    <span data-pxi="doc" data-s="3"></span>
+                    <div>
+                        <div class="panel-step wz-only">STEP 4 / 6</div>
+                        <h2 tabindex="-1">관심 목록 · 팀 검색식 엑셀</h2>
+                        <p>'뉴스클리핑 검색식' 엑셀을 올리면 피투자회사, 매각 추진 회사, 협업 운용사를 알아보고 유암코 목차에 맞게 나눠요.</p>
+                    </div>
+                </div>
+
+                <div class="key-status" id="wl-status">
+                    <span data-pxi="doc" data-s="3" id="wl-icon"></span>
+                    <div class="key-main">
+                        <strong id="wl-title">관심 목록을 확인하는 중…</strong>
+                        <span class="key-mask" id="wl-sub"></span>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-danger" id="btn-wl-delete" hidden><span data-pxi="trash"></span> 삭제</button>
+                </div>
+
+                <div class="wl-template">
+                    <span data-pxi="download" data-s="2"></span>
+                    <div><strong>엑셀이 아직 없나요?</strong> 템플릿을 받아 회사와 검색식을 채운 뒤 올리면 돼요. 쓰는 법은 첫 시트에 있어요.</div>
+                    <a class="btn btn-sm" href="/api/setup/watchlist/template" download="관심목록_템플릿.xlsx" id="btn-wl-template"><span data-pxi="download"></span> 템플릿 받기</a>
+                </div>
+
+                <div class="drop" id="wl-drop">
+                    <span data-pxi="upload" data-s="4"></span>
+                    <strong>엑셀 파일(.xlsx)을 여기로 끌어다 놓으세요</strong>
+                    <span>또는</span>
+                    <button type="button" class="btn btn-sm" id="btn-wl-pick"><span data-pxi="folder"></span> 파일 고르기</button>
+                    <input type="file" id="wl-file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+                </div>
+                <div class="result-line" id="wl-result" role="status"></div>
+
+                <details class="wl-preview" id="wl-preview" hidden>
+                    <summary>읽은 목록 보기</summary>
+                    <div class="wl-groups" id="wl-groups"></div>
+                </details>
+
+                <div class="note" style="margin-top: 18px;">
+                    <span data-pxi="info"></span>
+                    <div>
+                        <p><strong>엑셀은 이 PC에만 남아요.</strong> 회사 이름과 업종 키워드만 뽑아 앱 폴더(state)에 저장하고, 분류할 때 Claude에게만 보내요. 엑셀 원본은 보관하지 않아요.</p>
+                        <p>'피투자회사' 시트(회사 · 구분 열)와 '검색식' 시트를 읽어요. 목록이 바뀌면 새 엑셀을 다시 올리면 돼요.</p>
+                    </div>
+                </div>
+
+                <div class="panel-nav wz-only">
+                    <button type="button" class="btn btn-ghost" data-prev><span data-pxi="back"></span> 이전</button>
+                    <span class="spacer"></span>
+                    <button type="button" class="btn btn-ghost" data-skip>건너뛰기</button>
+                    <button type="submit" class="btn btn-primary">다음 <span data-pxi="play"></span></button>
+                </div>
+            </form>
+
+            <!-- 5 · contents industries + crawl coverage --------------------- -->
+            <form class="card panel" id="step-5" data-step="5" novalidate
+                  data-say="목차에 따로 모아 볼 업종과 더벨에서 읽을 섹션을 골라 주세요.&#10;체크돼 있는 건 추천 기본값이에요. 빼거나 더해도 돼요.">
+                <div class="panel-head">
+                    <span data-pxi="bars" data-s="3"></span>
+                    <div>
+                        <div class="panel-step wz-only">STEP 5 / 6</div>
+                        <h2 tabindex="-1">목차 업종 · 수집 범위</h2>
+                        <p>'포트폴리오 산업별 동향'에 따로 제목을 둘 업종과, 기사를 모을 더벨 섹션이에요. 체크를 빼면 목차와 수집에서 빠져요.</p>
+                    </div>
+                </div>
+
+                <fieldset class="pick" id="ind-pick">
+                    <legend class="field-label">목차 업종 <span class="opt" id="ind-count"></span></legend>
+                    {% for g in industry_catalog %}
+                    <div class="pick-sector" role="group" aria-label="{{ g.group }}">
+                        <div class="pick-sector-name">{{ g.group }}</div>
+                        <div class="pick-list">
+                            {% for i in g['items'] %}
+                            <label class="pick-item" title="{{ i.desc }}">
+                                <input type="checkbox" class="px-check" name="industry" value="{{ i.code }}"
+                                       data-default="{{ 1 if i.default else 0 }}"{% if i.selected %} checked{% endif %}>
+                                <span class="pick-name">{{ i.name }}</span>{% if i.default %}<span class="pick-badge">기본</span>{% endif %}
+                            </label>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% endfor %}
+                    <div class="field-hint">'기타 업종'은 늘 맨 끝에 있어요. 체크하지 않은 업종 기사도 피투자회사와 관련 있으면 그리로 가요.
+                        <strong>기본</strong> 표시는 팀 검색식의 업종 주제와 피투자회사 3곳 이상인 업종이에요.</div>
+                </fieldset>
+
+                <fieldset class="pick" id="sec-pick">
+                    <legend class="field-label">더벨 수집 범위 <span class="opt" id="sec-count"></span></legend>
+                    {% for g in section_groups %}
+                    <div class="pick-sector" role="group" aria-labelledby="sec-{{ g.code }}">
+                        <label class="pick-sector-name pick-all" id="sec-{{ g.code }}">
+                            <input type="checkbox" class="px-check" data-all="{{ g.name }}" aria-label="{{ g.name }} 전체">
+                            <span>{{ g.name }}</span><span class="pick-desc">{{ g.desc }}</span>
+                        </label>
+                        <div class="pick-list">
+                            {% for a in g.areas %}
+                            <label class="pick-item">
+                                <input type="checkbox" class="px-check" name="section" value="{{ a.code }}" data-group="{{ g.name }}"
+                                       data-default="{{ 1 if a.default else 0 }}"{% if a.selected %} checked{% endif %}>
+                                <span class="pick-name">{{ a.name }}</span>
+                            </label>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% endfor %}
+                    <div class="field-hint">섹션을 통째로 고르면 '전체' 목록 하나로 빠르게 읽어요. 많이 뺄수록 수집과 AI 추천이 빨라지고 비용도 줄어요.</div>
+                </fieldset>
+
+                <div class="row">
+                    <button type="button" class="btn btn-sm btn-ghost" id="btn-cov-reset"><span data-pxi="refresh"></span> 기본값으로</button>
+                </div>
+
+                <div class="panel-nav">
+                    <button type="button" class="btn btn-ghost wz-only" data-prev><span data-pxi="back"></span> 이전</button>
+                    <span class="spacer"></span>
+                    <button type="submit" class="btn btn-primary">{% if wizard %}다음 <span data-pxi="play"></span>{% else %}저장{% endif %}</button>
+                </div>
+                <div class="result-line" data-msg role="status"></div>
+            </form>
+
+            <!-- 6 · automation ------------------------------------------------- -->
+            <form class="card panel" id="step-6" data-step="6" novalidate
+                  data-say="평일마다 정해진 시각에 제가 알아서 클리핑해 둘까요?&#10;시각과 완성본을 복사할 폴더를 골라 주세요.">
+                <div class="panel-head">
+                    <span data-pxi="clock" data-s="3"></span>
+                    <div>
+                        <div class="panel-step wz-only">STEP 6 / 6</div>
+                        <h2 tabindex="-1">자동화 · 저장 위치</h2>
+                        <p>지금 정하지 않아도 돼요. 나중에 설정에서 언제든 바꿀 수 있어요.</p>
+                    </div>
+                </div>
+
+                <div class="setting-row" style="box-shadow: none;">
+                    <div class="setting-main">
+                        <div class="setting-name" id="schedule-name">매일 자동 클리핑</div>
+                        <div class="setting-desc">{% if is_windows %}평일(공휴일 제외) 이 시각에 수집부터 완성까지 알아서 해요.{% else %}Windows에서만 쓸 수 있어요.{% endif %}</div>
+                    </div>
+                    <div class="daily-switch">
+                        <input type="time" id="auto-time" value="{{ auto_run_time }}" step="60" required aria-label="자동 클리핑 시각">
+                        <label class="switch"><input type="checkbox" id="schedule-toggle" aria-labelledby="schedule-name" aria-describedby="schedule-state"{% if not is_windows %} disabled{% endif %}></label>
+                    </div>
+                </div>
+                <div class="note sched-state" id="schedule-state" role="status" hidden></div>
+                <div class="trial" id="trial" hidden>
+                    <div class="trial-row">
+                        <div class="setting-desc">로그인부터 PDF까지 지금 한 번 해 봐요. 전달과 알림은 하지 않아요. AI 비용은 한 번 들어요.</div>
+                        <button type="button" class="btn btn-sm" id="btn-trial"><span data-pxi="play"></span> 지금 시험해 보기</button>
+                    </div>
+                    <div class="daily-bar" id="trial-bar" hidden></div>
+                    <div class="trial-out" id="trial-out" role="status"></div>
+                </div>
+                <div class="setting-row">
+                    <div class="setting-main">
+                        <div class="setting-name" id="autostart-name">Windows 시작할 때 같이 켜기</div>
+                        <div class="setting-desc" id="autostart-desc">{% if is_windows %}트레이에 조용히 떠 있다가 필요할 때 열려요.{% else %}Windows에서만 쓸 수 있어요.{% endif %}</div>
+                    </div>
+                    <label class="switch"><input type="checkbox" id="autostart-toggle" aria-labelledby="autostart-name"{% if not is_windows %} disabled{% endif %}></label>
+                </div>
+
+                <div class="setting-row setting-row--wrap">
+                    <div class="setting-main">
+                        <div class="setting-name" id="count-name">AI 추천 기사 수</div>
+                        <div class="setting-desc">자동 클리핑과 검토 화면의 기본값이에요. 관심 목록(유암코·피투자회사·운용사)에 걸린 기사는 개수와 상관없이 늘 들어가요.</div>
+                    </div>
+                    <div class="count-pick">
+                        <div class="seg" role="radiogroup" aria-labelledby="count-name">
+                            <label><input type="radio" name="count-mode" value="auto"{% if not auto_max_count %} checked{% endif %}><span>AI가 정하기</span></label>
+                            <label><input type="radio" name="count-mode" value="fixed"{% if auto_max_count %} checked{% endif %}><span>개수 정하기</span></label>
+                        </div>
+                        <span class="count-num" id="count-num"{% if not auto_max_count %} hidden{% endif %}>
+                            <input type="number" id="count-value" min="{{ count_min }}" max="{{ count_max }}" step="5"
+                                   value="{{ auto_max_count or 40 }}" aria-label="추천 기사 수 (건)"> 건
+                        </span>
+                    </div>
+                </div>
+                <div class="cost-card" id="cost-card" aria-live="polite">
+                    <span data-pxi="calendar"></span>
+                    <div>
+                        <div class="cost-main">예상 비용 <strong id="cost-main">{{ cost.current.text }}</strong></div>
+                        <div class="cost-basis" id="cost-basis">{{ cost.current.name }} · {{ cost.basis }}</div>
+                    </div>
+                </div>
+
+                <div class="field" style="margin-top: 18px;">
+                    <div class="field-label" id="delivery-label">완성본 복사 폴더 <span class="opt">· 선택</span></div>
+                    <div class="path-pick">
+                        <span data-pxi="folder"></span>
+                        <input type="text" id="delivery-dir" value="{{ delivery_dir }}" spellcheck="false" autocomplete="off"
+                               aria-labelledby="delivery-label"{% if can_pick_folder %} readonly placeholder="고르지 않으면 복사하지 않아요"{% else %} placeholder="예: S:\클리핑 — 비워 두면 복사하지 않아요"{% endif %}>
+                        {% if can_pick_folder %}<button type="button" class="btn btn-sm" id="btn-pick-folder"><span data-pxi="open"></span> 폴더 고르기</button>{% endif %}
+                        <button type="button" class="btn btn-sm btn-ghost" id="btn-clear-folder"{% if not delivery_dir %} hidden{% endif %}>지우기</button>
+                    </div>
+                    <div class="field-hint">완성된 클리핑을 이 폴더에도 복사해 둬요. 고르지 않으면 앱의 보관함에만 남아요.
+                        {% if can_pick_folder %}공유 드라이브는 드라이브 문자(예: S:)로 연결된 폴더를 고르면 돼요.{% else %}폴더 선택 창은 Windows에서 열려요. 여기서는 경로를 직접 적어 주세요.{% endif %}</div>
+                </div>
+                <div class="result-line" id="auto-result" role="status"></div>
+
+                <div class="panel-nav">
+                    <button type="button" class="btn btn-ghost wz-only" data-prev><span data-pxi="back"></span> 이전</button>
+                    <span class="spacer"></span>
+                    <button type="submit" class="btn btn-primary">{% if wizard %}다음 <span data-pxi="play"></span>{% else %}저장{% endif %}</button>
+                </div>
+                <div class="result-line" data-msg role="status"></div>
+            </form>
+
+            <!-- 7 · done ------------------------------------------------------- -->
+            <form class="card panel" id="step-7" data-step="7" data-final novalidate
+                  data-say="준비 끝! 이제 같이 일해요.&#10;브라우저를 닫아도 저는 트레이에서 기다리고 있을게요.">
+                <div class="panel-head">
+                    <span data-pxi="star" data-s="3"></span>
+                    <div>
+                        <div class="panel-step">ALL CLEAR</div>
+                        <h2 tabindex="-1">준비 끝!</h2>
+                        <p>이렇게 설정했어요. 빠진 건 나중에 설정 메뉴에서 채우면 돼요.</p>
+                    </div>
+                </div>
+                <ul class="summary-list" id="summary"></ul>
+                <div class="note" style="margin-top: 18px;">
+                    <span data-pxi="info"></span>
+                    <div>
+                        <p>앱은 브라우저 창을 닫아도 작업 표시줄 오른쪽 <strong>트레이</strong>에서 계속 돌아가요. 트레이의 Clawd 아이콘을 누르면 다시 열려요.</p>
+                    </div>
+                </div>
+                <div class="panel-nav">
+                    <button type="button" class="btn btn-ghost" data-prev><span data-pxi="back"></span> 이전</button>
+                    <span class="spacer"></span>
+                    <button type="submit" class="btn btn-primary btn-lg" id="btn-finish"><span data-pxi="play"></span> 시작하기</button>
+                </div>
+                <div class="result-line" data-msg role="status"></div>
+            </form>
+
+            <!-- the app itself (settings only) --------------------------------- -->
+            <section class="card settings-only" id="update" aria-labelledby="update-title">
+                <div class="panel-head">
+                    <span data-pxi="download" data-s="3"></span>
+                    <div>
+                        <h2 id="update-title">업데이트</h2>
+                        <p>지금 쓰는 버전은 {{ app_version }}이에요.</p>
+                    </div>
+                </div>
+                <div class="note" id="update-state" role="status"></div>
+                <ul class="upd-notes" id="update-notes" aria-label="달라진 점" hidden></ul>
+                <div class="wait-bar upd-bar" id="update-bar" role="progressbar" aria-label="업데이트 진행률" aria-valuemin="0" aria-valuemax="100" hidden>
+                    <div class="wait-bar-fill"></div>
+                </div>
+                <div class="btn-row">
+                    <button type="button" class="btn btn-primary" id="btn-update" hidden><span data-pxi="download"></span> <span>지금 업데이트</span></button>
+                    <button type="button" class="btn" id="btn-look"><span data-pxi="refresh"></span> 새 버전 확인</button>
+                    <a class="btn btn-ghost" id="update-page" href="{{ release_page }}" target="_blank" rel="noopener">설치 파일 직접 받기</a>
+                </div>
+                <div class="result-line" id="update-busy" role="status"></div>
+                <div class="setting-row">
+                    <div class="setting-main">
+                        <div class="setting-name" id="update-auto-name">새 버전 알아서 확인하기</div>
+                        <div class="setting-desc">나오면 트레이와 첫 화면에서 알려 드려요. 설치는 눌러야만 해요.</div>
+                    </div>
+                    <label class="switch"><input type="checkbox" id="update-auto" aria-labelledby="update-auto-name"></label>
+                </div>
+                {% if can_pick_folder %}
+                <div class="setting-row">
+                    <div class="setting-main">
+                        <div class="setting-name">쓰던 설정 가져오기</div>
+                        <div class="setting-desc">전에 다른 폴더에서 쓰던 클리퍼의 설정과 기록을 이 앱으로 옮겨요.</div>
+                    </div>
+                    <button type="button" class="btn btn-sm" data-older-pick><span data-pxi="open"></span> 폴더 고르기</button>
+                </div>
+                {% endif %}
+            </section>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/daily.js?v={{ asset_version }}"></script>
+<script src="/static/js/update.js?v={{ asset_version }}"></script>
+<script>
+(function () {
+    const root = document.getElementById('setup');
+    const WIZARD = root.dataset.wizard === '1';
+    const IS_WIN = root.dataset.windows === '1';
+    const MODEL_RE = /^[a-z0-9][a-z0-9.\-]{2,63}$/;
+    const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+    const state = {
+        step: 1,
+        reached: 1,
+        configured: root.dataset.configured === '1',
+        hasPw: root.dataset.hasPw === '1',
+        keySet: root.dataset.keySet === '1',
+        keyIssued: null,
+        agent: null,
+        schedule: null,
+        autostart: null,
+        watchlist: null,
+        coverage: null,
+        cost: {{ cost.current | tojson }},
+        skipped: new Set(),
+    };
+    const panels = Array.from(document.querySelectorAll('.panel'));
+    const LAST = panels.length;
+    const panel = (n) => panels.find(p => p.dataset.step === String(n));
+    const guideText = document.getElementById('guide-text');
+
+    /* ---- Clawd's dialog box ------------------------------------------- */
+    let typing = null;
+    const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    function guide(text) {
+        clearInterval(typing);
+        if (REDUCED) { guideText.textContent = text; return; }
+        let i = 0;
+        guideText.textContent = '';
+        typing = setInterval(() => {
+            i += 1;
+            guideText.textContent = text.slice(0, i);
+            if (i >= text.length) clearInterval(typing);
+        }, 22);
+    }
+
+    function msg(form, text, kind) {
+        const el = form.querySelector('[data-msg]');
+        if (!el) return;
+        el.textContent = text || '';
+        el.className = 'result-line' + (kind ? ` is-${kind}` : '');
+    }
+
+    async function post(url, body) {
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        let data = {};
+        try { data = await res.json(); } catch (_) { /* not JSON */ }
+        if (!res.ok || data.ok === false) {
+            throw new Error(data.message || data.detail || `요청이 실패했어요 (${res.status})`);
+        }
+        return data;
+    }
+
+    function busy(btn, on) {
+        if (!btn) return;
+        btn.disabled = on;
+        btn.classList.toggle('is-busy', on);
+    }
+
+    /* ---- steps (wizard) ------------------------------------------------ */
+    function go(n, focus = true) {
+        n = Math.max(1, Math.min(LAST, n));
+        state.step = n;
+        state.reached = Math.max(state.reached, n);
+        panels.forEach(p => p.classList.toggle('is-current', p.dataset.step === String(n)));
+        document.querySelectorAll('#stepper li').forEach((li) => {
+            const s = Number(li.dataset.step);
+            li.classList.toggle('is-current', s === n);
+            li.classList.toggle('is-done', s < n || (s < state.reached && s !== n));
+            const b = li.querySelector('button');
+            b.disabled = s > state.reached;
+            if (s === n) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+        });
+        const p = panel(n);
+        const c = window.Clawd && Clawd.primary();
+        if (c) c.hush();
+        guide(p.dataset.say || '');
+        if (n === 3) loadDeviceStatus();
+        if (n === 4) loadWatchlist();
+        if (n === 6) loadToggles();
+        if (n === LAST) { buildSummary(); clawdSay('cheer', { big: true, text: '준비 끝! 최고예요!' }); }
+        else clawdSay('hop');
+        if (focus) {
+            const h = p.querySelector('h2');
+            if (h) h.focus({ preventScroll: true });
+            window.scrollTo({ top: 0, behavior: REDUCED ? 'auto' : 'smooth' });
+        }
+    }
+
+    document.querySelectorAll('[data-goto]').forEach(b => b.addEventListener('click', () => go(Number(b.dataset.goto))));
+    document.querySelectorAll('[data-prev]').forEach(b => b.addEventListener('click', () => go(state.step - 1)));
+    document.querySelectorAll('[data-skip]').forEach(b => b.addEventListener('click', () => {
+        state.skipped.add(state.step);
+        go(state.step + 1);
+    }));
+
+    /* ---- show / hide secrets ------------------------------------------ */
+    document.querySelectorAll('[data-reveal]').forEach((b) => {
+        b.addEventListener('click', () => {
+            const input = document.getElementById(b.dataset.reveal);
+            const show = input.type === 'password';
+            input.type = show ? 'text' : 'password';
+            b.textContent = show ? '숨기기' : '보기';
+            b.setAttribute('aria-pressed', show ? 'true' : 'false');
+            input.focus();
+        });
+    });
+
+    /* ---- 1 · Claude ----------------------------------------------------- */
+    const keyInput = document.getElementById('api-key');
+    const customModel = document.getElementById('model-custom');
+    const autoModel = document.getElementById('auto-model');
+    function chosenModel() {
+        const r = document.querySelector('input[name="model"]:checked');
+        if (!r) return '';
+        return r.value === 'custom' ? customModel.value.trim() : r.value;
+    }
+    document.querySelectorAll('input[name="model"]').forEach((r) => r.addEventListener('change', () => {
+        const custom = r.value === 'custom' && r.checked;
+        customModel.hidden = !custom;
+        if (custom) customModel.focus();
+        clawdSay('hop');
+    }));
+
+    document.getElementById('btn-test').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const out = document.getElementById('test-result');
+        const key = keyInput.value.trim();
+        const model = chosenModel();
+        if (!key && !state.configured) {
+            out.textContent = 'API 키를 먼저 입력해 주세요.'; out.className = 'result-line is-err';
+            keyInput.focus();
+            return;
+        }
+        if (!MODEL_RE.test(model)) {
+            out.textContent = '모델 이름을 확인해 주세요.'; out.className = 'result-line is-err';
+            return;
+        }
+        busy(btn, true);
+        out.textContent = 'Claude에게 인사하는 중…'; out.className = 'result-line is-busy';
+        clawdSay('think', { prop: 'lens' });
+        try {
+            const r = await fetch('/api/setup/test', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ANTHROPIC_API_KEY: key, CLAUDE_MODEL: model }),
+            });
+            const data = await r.json();
+            out.textContent = data.message || (data.ok ? '연결됐어요' : '연결하지 못했어요');
+            out.className = 'result-line ' + (data.ok ? 'is-ok' : 'is-err');
+            clawdSay('rest');
+            clawdSay(data.ok ? 'cheer' : 'sad', { text: data.ok ? '연결 성공!' : '음… 다시 확인해 볼까요?' });
+        } catch (err) {
+            out.textContent = '확인하지 못했어요: ' + err.message; out.className = 'result-line is-err';
+            clawdSay('rest');
+        } finally {
+            busy(btn, false);
+        }
+    });
+
+    /* look for a newer version now, take one that was held back, or go back */
+    const modelStatus = document.getElementById('model-status');
+    if (modelStatus) modelStatus.addEventListener('click', async (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        const line = modelStatus.querySelector('.result-line');
+        const use = btn.dataset.use;
+        busy(btn, true);
+        line.className = 'result-line is-busy';
+        line.textContent = use ? '바꾸는 중…' : '새 버전을 찾는 중… 있으면 시험까지 1~2분 걸려요.';
+        clawdSay('think', { prop: 'lens' });
+        try {
+            if (use) await post('/api/setup', { CLAUDE_MODEL: use, ...('stay' in btn.dataset ? { CLAUDE_AUTO_UPDATE: false } : {}) });
+            else await post('/api/setup/models/check', {});
+            location.reload();
+        } catch (err) {
+            line.className = 'result-line is-err';
+            line.textContent = err.message;
+            busy(btn, false);
+            clawdSay('rest');
+        }
+    });
+
+    async function save1(form) {
+        const key = keyInput.value.trim();
+        const model = chosenModel();
+        if (!key && !state.configured) {
+            keyInput.setAttribute('aria-invalid', 'true');
+            keyInput.focus();
+            throw new Error('Claude API 키를 입력해 주세요. 기사 추천과 분류에 꼭 필요해요.');
+        }
+        if (!MODEL_RE.test(model)) {
+            if (!customModel.hidden) customModel.focus();
+            throw new Error('모델 이름 형식이 올바르지 않아요.');
+        }
+        keyInput.removeAttribute('aria-invalid');
+        await post('/api/setup', { ANTHROPIC_API_KEY: key, CLAUDE_MODEL: model, CLAUDE_AUTO_UPDATE: autoModel.checked });
+        if (key) {
+            state.configured = true;
+            keyInput.value = '';
+            keyInput.type = 'password';
+            keyInput.placeholder = key.length > 11 ? `${key.slice(0, 7)}${'•'.repeat(12)}${key.slice(-4)}` : '•'.repeat(key.length);
+            document.getElementById('api-key-state').textContent = '· 저장됨 — 바꿀 때만 입력';
+        }
+    }
+
+    /* ---- 2 · thebell account -------------------------------------------- */
+    async function save2() {
+        const id = document.getElementById('thebell-id').value.trim();
+        const pwInput = document.getElementById('thebell-pw');
+        const pw = pwInput.value;
+        if (!id && !pw) return;                       // nothing to change
+        await post('/api/setup', { THEBELL_ID: id, THEBELL_PW: pw });
+        if (pw) {
+            state.hasPw = true;
+            pwInput.value = '';
+            pwInput.type = 'password';
+            pwInput.placeholder = '••••••••';
+            document.getElementById('pw-state').textContent = '· 저장됨 — 바꿀 때만 입력';
+        }
+        state.skipped.delete(2);
+    }
+
+    /* ---- 3 · device key ---------------------------------------------------- */
+    const drop = document.getElementById('drop');
+    const fileInput = document.getElementById('key-file');
+    const keyResult = document.getElementById('key-result');
+
+    function showKey(info) {
+        const set = !!(info && info.set);
+        state.keySet = set;
+        state.keyIssued = set ? info.issued : null;
+        document.getElementById('key-status').classList.toggle('is-set', set);
+        const icon = document.getElementById('key-icon');
+        icon.setAttribute('data-pxi', set ? 'check' : 'lock');
+        if (window.PixelIcons) PixelIcons.render(icon.parentNode);
+        document.getElementById('key-title').textContent = set ? '인증 파일이 등록돼 있어요' : '아직 등록된 파일이 없어요';
+        document.getElementById('key-mask').textContent = set
+            ? `${info.masked}${info.issued ? ' · 발급 ' + info.issued : ''}`
+            : '{{ device_file_name }} 파일을 올려 주세요';
+        document.getElementById('btn-key-delete').hidden = !set;
+        renderAgent();
+    }
+
+    async function upload(file) {
+        if (!file) return;
+        keyResult.className = 'result-line is-busy';
+        if (file.size > 4096) {
+            keyResult.className = 'result-line is-err';
+            keyResult.textContent = '인증 파일치고 너무 커요. {{ device_file_name }} 파일이 맞는지 확인해 주세요.';
+            clawdSay('sad');
+            return;
+        }
+        keyResult.textContent = '파일을 확인하는 중…';
+        drop.classList.add('is-busy');
+        try {
+            const fd = new FormData();
+            fd.append('file', file, file.name);
+            const res = await fetch('/api/setup/device-key', { method: 'POST', body: fd });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok) throw new Error(data.message || `올리지 못했어요 (${res.status})`);
+            showKey(data);
+            const notes = (data.notes || []).join(' ');
+            keyResult.className = 'result-line ' + (notes ? 'is-busy' : 'is-ok');
+            keyResult.textContent = notes ? `등록했어요. ${notes}` : '등록했어요! 이제 이 PC에서도 더벨에 로그인할 수 있어요.';
+            state.skipped.delete(3);
+            clawdSay('cheer', { text: '냠! 잘 받았어요.' });
+        } catch (err) {
+            keyResult.className = 'result-line is-err';
+            keyResult.textContent = err.message;
+            clawdSay('sad', { text: '이 파일은 아닌 것 같아요.' });
+        } finally {
+            drop.classList.remove('is-busy');
+            fileInput.value = '';
+        }
+    }
+
+    document.getElementById('btn-pick').addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', () => upload(fileInput.files[0]));
+    ['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        if (!drop.classList.contains('is-over')) { drop.classList.add('is-over'); clawdSay('surprise'); }
+    }));
+    ['dragleave', 'dragend'].forEach(t => drop.addEventListener(t, (e) => {
+        if (!drop.contains(e.relatedTarget)) drop.classList.remove('is-over');
+    }));
+    drop.addEventListener('drop', (e) => {
+        e.preventDefault();
+        drop.classList.remove('is-over');
+        const f = e.dataTransfer.files && e.dataTransfer.files[0];
+        upload(f);
+    });
+    // A file dropped next to the zone must not navigate away from the page.
+    const hasFiles = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+    window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+    window.addEventListener('drop', (e) => { if (hasFiles(e)) e.preventDefault(); });
+
+    document.getElementById('btn-key-delete').addEventListener('click', async () => {
+        const ok = await UI.confirm('등록한 인증 파일을 지울까요?\n지우면 이 PC의 더벨 보안 프로그램이 있어야 로그인할 수 있어요.',
+                                    { ok: '지우기', danger: true });
+        if (!ok) return;
+        try {
+            const res = await fetch('/api/setup/device-key', { method: 'DELETE' });
+            const data = await res.json();
+            showKey(data);
+            keyResult.className = 'result-line';
+            keyResult.textContent = '인증 파일을 지웠어요.';
+            clawdSay('wave');
+        } catch (err) {
+            keyResult.className = 'result-line is-err';
+            keyResult.textContent = '지우지 못했어요: ' + err.message;
+        }
+    });
+
+    function renderAgent() {
+        const dot = document.getElementById('agent-dot');
+        const text = document.getElementById('agent-text');
+        const a = state.agent;
+        if (!a) return;
+        dot.className = 'dot';
+        if (state.keySet) {
+            dot.classList.add('is-ok');
+            text.textContent = '수집할 때 올린 인증 파일을 사용해요. 이 PC에 더벨 보안 프로그램이 없어도 돼요.';
+        } else if (a.running && a.registered) {
+            dot.classList.add('is-ok');
+            text.textContent = '이 PC는 이미 더벨에 등록돼 있어요. 파일 없이 건너뛰어도 돼요.';
+        } else if (a.running) {
+            dot.classList.add('is-warn');
+            text.textContent = '더벨 보안 프로그램은 있지만 이 PC는 아직 등록 전이에요. 인증 파일을 올려 주세요.';
+        } else {
+            dot.classList.add('is-warn');
+            text.textContent = '이 PC에는 더벨 보안 프로그램이 없어요. 인증 파일을 올리면 프로그램 없이도 로그인돼요.';
+        }
+    }
+
+    let agentLoaded = false;
+    async function loadDeviceStatus() {
+        if (agentLoaded) return;
+        agentLoaded = true;
+        try {
+            const res = await fetch('/api/setup/device-status');
+            const data = await res.json();
+            state.agent = data.agent || { running: false, registered: null };
+            if (data.file) state.keyIssued = data.file.issued;
+        } catch (_) {
+            state.agent = { running: false, registered: null };
+        }
+        renderAgent();
+    }
+
+    /* ---- 4 · team watchlist -------------------------------------------- */
+    const wlDrop = document.getElementById('wl-drop');
+    const wlFile = document.getElementById('wl-file');
+    const wlResult = document.getElementById('wl-result');
+    const WL_GROUPS = [['sale', '매각 추진'], ['buyout', 'Buy-out'], ['other', '그 밖의 피투자회사']];
+
+    function showWatchlist(info) {
+        const on = !!(info && info.loaded);
+        state.watchlist = on ? info : null;
+        document.getElementById('wl-status').classList.toggle('is-set', on);
+        const icon = document.getElementById('wl-icon');
+        icon.setAttribute('data-pxi', on ? 'check' : 'doc');
+        if (window.PixelIcons) PixelIcons.render(icon.parentNode);
+        const c = on ? info.counts : null;
+        document.getElementById('wl-title').textContent = on
+            ? `피투자회사 ${c.companies}곳 · 운용사 ${c.partners}곳을 알고 있어요`
+            : '아직 등록된 엑셀이 없어요';
+        const dates = on ? Object.entries(info.changed_on || {}).filter(([, v]) => v).map(([k, v]) => `${k} ${v}`).join(' · ') : '';
+        document.getElementById('wl-sub').textContent = on
+            ? `${info.source_name ? info.source_name + ' · ' : ''}매각 추진 ${c.sale} · Buy-out ${c.buyout} · 기타 ${c.other}${dates ? ' · ' + dates + ' 기준' : ''}`
+            : '없어도 쓸 수 있지만, 피투자회사 기사는 본문에 유암코가 나올 때만 알아봐요.';
+        document.getElementById('btn-wl-delete').hidden = !on;
+        const box = document.getElementById('wl-groups');
+        box.innerHTML = '';
+        if (on) {
+            const add = (label, names) => {
+                if (!names || !names.length) return;
+                const row = document.createElement('p');
+                const b = document.createElement('strong');
+                b.textContent = `${label} (${names.length}) `;
+                row.appendChild(b);
+                row.appendChild(document.createTextNode(names.join(', ')));
+                box.appendChild(row);
+            };
+            WL_GROUPS.forEach(([k, label]) => add(label, info.groups[k]));
+            add('Co-GP 파트너', info.partners);
+            add('NPL 투자사', info.npl_peers);
+        }
+        document.getElementById('wl-preview').hidden = !on;
+    }
+
+    let wlLoaded = false;
+    async function loadWatchlist() {
+        if (wlLoaded) return;
+        wlLoaded = true;
+        try {
+            const res = await fetch('/api/setup/watchlist');
+            showWatchlist(await res.json());
+        } catch (_) {
+            showWatchlist(null);
+        }
+    }
+
+    async function uploadWatchlist(file) {
+        if (!file) return;
+        if (!/\.xlsx$/i.test(file.name)) {
+            wlResult.className = 'result-line is-err';
+            wlResult.textContent = '엑셀(.xlsx) 파일만 올릴 수 있어요.';
+            clawdSay('sad');
+            return;
+        }
+        if (file.size > 5 * 1024 * 1024) {
+            wlResult.className = 'result-line is-err';
+            wlResult.textContent = '파일이 너무 커요 (5MB 이하).';
+            clawdSay('sad');
+            return;
+        }
+        wlResult.className = 'result-line is-busy';
+        wlResult.textContent = '엑셀을 읽는 중…';
+        wlDrop.classList.add('is-busy');
+        clawdSay('think', { prop: 'lens' });
+        try {
+            const fd = new FormData();
+            fd.append('file', file, file.name);
+            const res = await fetch('/api/setup/watchlist', { method: 'POST', body: fd });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok) throw new Error(data.message || `올리지 못했어요 (${res.status})`);
+            wlLoaded = true;
+            showWatchlist(data);
+            wlResult.className = 'result-line is-ok';
+            wlResult.textContent = `등록했어요! 피투자회사 ${data.counts.companies}곳을 읽었어요. '읽은 목록 보기'에서 확인해 보세요.`;
+            state.skipped.delete(4);
+            clawdSay('rest');
+            clawdSay('cheer', { text: '냠냠, 다 외웠어요!' });
+        } catch (err) {
+            wlResult.className = 'result-line is-err';
+            wlResult.textContent = err.message;
+            clawdSay('rest');
+            clawdSay('sad', { text: '이 엑셀은 못 읽겠어요.' });
+        } finally {
+            wlDrop.classList.remove('is-busy');
+            wlFile.value = '';
+        }
+    }
+
+    document.getElementById('btn-wl-pick').addEventListener('click', () => wlFile.click());
+    wlFile.addEventListener('change', () => uploadWatchlist(wlFile.files[0]));
+    ['dragenter', 'dragover'].forEach(t => wlDrop.addEventListener(t, (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        if (!wlDrop.classList.contains('is-over')) { wlDrop.classList.add('is-over'); clawdSay('surprise'); }
+    }));
+    ['dragleave', 'dragend'].forEach(t => wlDrop.addEventListener(t, (e) => {
+        if (!wlDrop.contains(e.relatedTarget)) wlDrop.classList.remove('is-over');
+    }));
+    wlDrop.addEventListener('drop', (e) => {
+        e.preventDefault();
+        wlDrop.classList.remove('is-over');
+        uploadWatchlist(e.dataTransfer.files && e.dataTransfer.files[0]);
+    });
+
+    document.getElementById('btn-wl-delete').addEventListener('click', async () => {
+        const ok = await UI.confirm('등록한 관심 목록을 지울까요?\n지우면 피투자회사 기사를 이름만으로는 알아보지 못해요.',
+                                    { ok: '지우기', danger: true });
+        if (!ok) return;
+        try {
+            const res = await fetch('/api/setup/watchlist', { method: 'DELETE' });
+            showWatchlist(await res.json());
+            wlResult.className = 'result-line';
+            wlResult.textContent = '관심 목록을 지웠어요.';
+            clawdSay('wave');
+        } catch (err) {
+            wlResult.className = 'result-line is-err';
+            wlResult.textContent = '지우지 못했어요: ' + err.message;
+        }
+    });
+
+    /* ---- 5 · contents industries + crawl coverage ------------------------- */
+    const indBoxes = Array.from(document.querySelectorAll('input[name="industry"]'));
+    const secBoxes = Array.from(document.querySelectorAll('input[name="section"]'));
+    const allBoxes = Array.from(document.querySelectorAll('input[data-all]'));
+    const picked = (boxes) => boxes.filter(b => b.checked).map(b => b.value);
+
+    function syncCoverage() {
+        allBoxes.forEach((all) => {
+            const mine = secBoxes.filter(b => b.dataset.group === all.dataset.all);
+            const on = mine.filter(b => b.checked).length;
+            all.checked = on === mine.length;
+            all.indeterminate = on > 0 && on < mine.length;
+        });
+        const n = picked(indBoxes).length;
+        document.getElementById('ind-count').textContent = n ? `· ${n}개 + 기타 업종` : '· 기타 업종만';
+        const areas = picked(secBoxes).length;
+        const counter = document.getElementById('sec-count');
+        counter.textContent = areas ? `· ${areas}/${secBoxes.length}개 분야` : '· 하나 이상 골라 주세요';
+        counter.classList.toggle('is-err', !areas);
+    }
+    allBoxes.forEach((all) => all.addEventListener('change', () => {
+        secBoxes.filter(b => b.dataset.group === all.dataset.all).forEach((b) => { b.checked = all.checked; });
+        syncCoverage();
+        clawdSay('hop');
+    }));
+    indBoxes.concat(secBoxes).forEach((b) => b.addEventListener('change', syncCoverage));
+    document.getElementById('btn-cov-reset').addEventListener('click', () => {
+        indBoxes.concat(secBoxes).forEach((b) => { b.checked = b.dataset.default === '1'; });
+        syncCoverage();
+        msg(panel(5), '추천 기본값으로 돌렸어요. 저장해야 반영돼요.', 'ok');
+        clawdSay('hop');
+    });
+    syncCoverage();
+
+    async function saveCoverage() {
+        const sections = picked(secBoxes);
+        if (!sections.length) {
+            const first = secBoxes[0];
+            if (first) first.focus();
+            throw new Error('더벨 섹션을 하나 이상 골라 주세요.');
+        }
+        state.coverage = await post('/api/setup/coverage', { industries: picked(indBoxes), sections });
+    }
+
+    function coverageSummary() {
+        const inds = indBoxes.filter(b => b.checked).map(b => b.parentNode.querySelector('.pick-name').textContent);
+        const groups = allBoxes.map((all) => {
+            const mine = secBoxes.filter(b => b.dataset.group === all.dataset.all);
+            const on = mine.filter(b => b.checked).length;
+            return on === mine.length ? all.dataset.all : (on ? `${all.dataset.all} ${on}/${mine.length}` : '');
+        }).filter(Boolean);
+        return {
+            industries: inds.length ? `${inds.length}개 업종 · ${inds.slice(0, 3).join(', ')}${inds.length > 3 ? ' 외' : ''}` : '기타 업종만',
+            sections: groups.join(' · '),
+        };
+    }
+
+    /* ---- 6 · automation ----------------------------------------------------- */
+    const timeInput = document.getElementById('auto-time');
+    const scheduleToggle = document.getElementById('schedule-toggle');
+    const autostartToggle = document.getElementById('autostart-toggle');
+    const autoResult = document.getElementById('auto-result');
+    let savedTime = timeInput.value;
+
+    function autoLine(text, kind) {
+        autoResult.className = 'result-line' + (kind ? ` is-${kind}` : '');
+        autoResult.textContent = text || '';
+    }
+    const AFTER_SAVE = WIZARD ? '다음을 누르면 저장돼요.' : '저장을 눌러야 반영돼요.';
+
+    /* how many articles AI picks, and what that costs */
+    const COUNT_MIN = {{ count_min }}, COUNT_MAX = {{ count_max }};
+    const countValue = document.getElementById('count-value');
+    const countNum = document.getElementById('count-num');
+    function countMode() {
+        const r = document.querySelector('input[name="count-mode"]:checked');
+        return r ? r.value : 'auto';
+    }
+    function chosenCount() {             // 0 = AI decides, NaN = not a usable number
+        if (countMode() === 'auto') return 0;
+        const n = Number(countValue.value);
+        return Number.isInteger(n) && n >= COUNT_MIN && n <= COUNT_MAX ? n : NaN;
+    }
+    function paintCost(data) {
+        state.cost = data.current;
+        document.getElementById('cost-main').textContent = data.current.text;
+        document.getElementById('cost-basis').textContent = `${data.current.name} · ${data.basis}`;
+        document.querySelectorAll('[data-cost-for]').forEach((el) => {
+            const m = el.dataset.costFor === 'custom'
+                ? (data.models[data.current.id] ? null : data.current)
+                : data.models[el.dataset.costFor];
+            el.textContent = m ? m.text : '';
+        });
+    }
+    let costTimer = null, costSeq = 0;
+    function refreshCost() {
+        clearTimeout(costTimer);
+        costTimer = setTimeout(async () => {
+            const n = chosenCount();
+            if (Number.isNaN(n)) return;
+            const seq = ++costSeq;
+            try {
+                const q = new URLSearchParams({ count: String(n), model: chosenModel() });
+                const res = await fetch('/api/setup/cost?' + q.toString());
+                const data = await res.json();
+                if (seq === costSeq && data.ok) paintCost(data);
+            } catch (_) { /* only an estimate: keep the last one */ }
+        }, 250);
+    }
+    document.querySelectorAll('input[name="count-mode"]').forEach((r) => r.addEventListener('change', () => {
+        countNum.hidden = countMode() === 'auto';
+        if (!countNum.hidden) countValue.focus();
+        refreshCost();
+    }));
+    countValue.addEventListener('input', () => {
+        countValue.toggleAttribute('aria-invalid', Number.isNaN(chosenCount()));
+        refreshCost();
+    });
+    document.querySelectorAll('input[name="model"]').forEach(r => r.addEventListener('change', refreshCost));
+    customModel.addEventListener('input', refreshCost);
+
+    /* the delivery folder comes from the Windows folder window */
+    const deliveryInput = document.getElementById('delivery-dir');
+    const pickBtn = document.getElementById('btn-pick-folder');
+    const clearBtn = document.getElementById('btn-clear-folder');
+    function setDelivery(path) {
+        deliveryInput.value = path;
+        clearBtn.hidden = !path;
+    }
+    function allowTyping(message) {      // the window could not open: type it instead
+        deliveryInput.readOnly = false;
+        deliveryInput.placeholder = '예: S:\\클리핑 — 비워 두면 복사하지 않아요';
+        autoLine(message, 'err');
+        deliveryInput.focus();
+    }
+    deliveryInput.addEventListener('input', () => { clearBtn.hidden = !deliveryInput.value.trim(); });
+    if (pickBtn) pickBtn.addEventListener('click', async () => {
+        busy(pickBtn, true);
+        autoLine('폴더 선택 창을 열었어요. 창에서 폴더를 고른 뒤 확인을 눌러 주세요.', 'busy');
+        clawdSay('think', { text: '폴더를 골라 주세요' });
+        try {
+            const res = await fetch('/api/setup/pick-folder', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ start: deliveryInput.value.trim() }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (data.status === 'picked') {
+                setDelivery(data.path);
+                if (data.writable) {
+                    autoLine(`이 폴더로 정했어요. ${AFTER_SAVE}`, 'ok');
+                    clawdSay('hop', { text: '좋아요!' });
+                } else {
+                    autoLine('이 폴더에는 파일을 쓸 수 없어요. 다른 폴더를 골라 주세요.', 'err');
+                    clawdSay('sad');
+                }
+            } else if (data.status === 'cancelled') {
+                autoLine(data.message || '폴더를 고르지 않았어요.', '');
+            } else if (data.status === 'busy') {
+                autoLine(data.message, 'err');
+            } else {
+                allowTyping(data.message || '폴더 선택 창을 열지 못했어요. 경로를 직접 입력해 주세요.');
+            }
+        } catch (_) {
+            allowTyping('폴더 선택 창을 열지 못했어요. 경로를 직접 입력해 주세요.');
+        } finally {
+            busy(pickBtn, false);
+        }
+    });
+    clearBtn.addEventListener('click', () => {
+        setDelivery('');
+        autoLine(`복사하지 않게 바꿨어요. ${AFTER_SAVE}`, '');
+        (pickBtn || deliveryInput).focus();
+    });
+
+    /* the daily run: one switch, and what is true about it right now */
+    const schedState = document.getElementById('schedule-state');
+    let schedBusy = false;
+
+    function line(text, href, label) {
+        const p = document.createElement('p');
+        p.textContent = text;
+        if (href) {
+            const a = document.createElement('a');
+            a.href = href;
+            a.textContent = label;
+            const step = Number((href.match(/#step-(\d)$/) || [])[1]);
+            if (step) a.addEventListener('click', (e) => {
+                if (WIZARD) { e.preventDefault(); go(step); }
+            });
+            p.append(' ', a);
+        }
+        return p;
+    }
+
+    function paintSchedule() {
+        const s = state.schedule;
+        if (!s || schedBusy) return;
+        const t = timeInput.value;
+        const lines = [];
+        let kind = 'note--ok';
+        if (!s.enabled) {
+            kind = '';
+            lines.push(line(`지금은 꺼져 있어요. 스위치를 켜야 평일 ${t || s.time}에 실행돼요.`));
+        } else {
+            lines.push(line(`켜져 있어요. 다음 실행은 ${s.next ? s.next.text : `평일 ${s.time}`}이에요.`));
+            if (s.by_app) {
+                kind = 'note--warn';
+                lines.push(line(`작업 스케줄러를 쓸 수 없어서(${s.error}) 앱이 직접 시각을 지켜요. 앱이 트레이에 떠 있어야 하니 아래 '같이 켜기'를 켜 두세요.`));
+            } else {
+                if (s.problem) {
+                    kind = 'note--warn';
+                    lines.push(line(`지난번 작업 스케줄러 결과: ${s.problem}. 앱이 트레이에 떠 있으면 대신 시작해요.`));
+                }
+                lines.push(line('PC가 켜져 있고 로그인돼 있으면 돼요 (화면 잠금은 괜찮아요). 절전 중이면 깨우고, 꺼져 있었으면 켜지는 대로 시작해요.'));
+            }
+        }
+        s.blockers.forEach((b) => {
+            if (s.enabled) kind = 'note--warn';
+            lines.push(line(`${b.text} — 있어야 자동으로 돌 수 있어요.`, b.href, '채우러 가기'));
+        });
+        schedState.className = `note sched-state ${kind}`;
+        const box = document.createElement('div');
+        box.append(...lines);
+        schedState.replaceChildren(box);
+        schedState.hidden = false;
+        document.getElementById('trial').hidden = false;
+    }
+
+    function takeSchedule(s) {
+        state.schedule = s;
+        scheduleToggle.checked = !!s.enabled;
+        if ('autostart' in s) autostartToggle.checked = !!s.autostart;
+        paintSchedule();
+        Daily.set(s);
+    }
+
+    let togglesLoaded = false;
+    async function loadToggles() {
+        if (!IS_WIN) return;
+        if (togglesLoaded) {        // the wizard came back here: an account may have been added since
+            fetch('/api/setup/schedule').then(r => r.json()).then(takeSchedule).catch(() => {});
+            return;
+        }
+        togglesLoaded = true;
+        try {
+            const [s, a] = await Promise.all([
+                fetch('/api/setup/schedule').then(r => r.json()),
+                fetch('/api/setup/autostart').then(r => r.json()),
+            ]);
+            autostartToggle.disabled = !a.available;
+            takeSchedule(s);
+            Daily.watch(paintTrial);
+        } catch (_) { togglesLoaded = false; /* leave the switches as they are */ }
+    }
+
+    async function applySchedule(on) {
+        const t = timeInput.value;
+        if (on && !TIME_RE.test(t)) throw new Error('시각을 HH:MM 형식으로 넣어 주세요 (예: 10:10).');
+        const turning = on && !(state.schedule && state.schedule.enabled);
+        schedBusy = true;
+        scheduleToggle.disabled = true;
+        schedState.className = 'note sched-state';
+        schedState.hidden = false;
+        schedState.replaceChildren(line(!on ? '끄는 중이에요…' : turning
+            ? '등록하고 정말 켜지는지 시험하는 중이에요… 조금 걸릴 수 있어요.' : '시각을 바꾸는 중이에요…'));
+        try {
+            const data = await post('/api/setup/schedule', { enabled: on, time: on ? t : null });
+            schedBusy = false;
+            savedTime = t;
+            takeSchedule(data);
+            return data;
+        } finally {
+            schedBusy = false;
+            scheduleToggle.disabled = !IS_WIN;
+            paintSchedule();
+        }
+    }
+
+    scheduleToggle.addEventListener('change', async () => {
+        const on = scheduleToggle.checked;
+        autoLine('');
+        try {
+            const s = await applySchedule(on);
+            clawdSay(on ? 'cheer' : 'wave', { text: on ? (s.next ? `${s.next.text}에 만나요!` : '맡겨 주세요!') : '' });
+        } catch (err) {
+            scheduleToggle.checked = !on;
+            autoLine(err.message, 'err');
+            clawdSay('sad');
+        }
+    });
+
+    /* With the switch on, a new time counts at once. */
+    let timeTimer = null;
+    async function followTime() {
+        clearTimeout(timeTimer);
+        const t = timeInput.value;
+        if (!TIME_RE.test(t) || t === savedTime || schedBusy) return;
+        if (!(state.schedule && state.schedule.enabled)) { paintSchedule(); return; }
+        try {
+            await applySchedule(true);
+            autoLine(`${t}로 바꿨어요.`, 'ok');
+        } catch (err) { autoLine(err.message, 'err'); }
+    }
+    timeInput.addEventListener('change', () => {
+        timeInput.toggleAttribute('aria-invalid', !TIME_RE.test(timeInput.value));
+        clearTimeout(timeTimer);
+        timeTimer = setTimeout(followTime, 900);        // hours, then minutes: wait for both
+        if (!(state.schedule && state.schedule.enabled)) paintSchedule();
+    });
+    timeInput.addEventListener('blur', followTime);
+
+    /* a trial: everything but the delivery, right now */
+    const trialBtn = document.getElementById('btn-trial');
+    const trialOut = document.getElementById('trial-out');
+    const trialBar = document.getElementById('trial-bar');
+    const paintBar = Daily.bar(trialBar);
+
+    function paintTrial(v, before) {
+        trialBtn.disabled = !!v.running;
+        trialBar.hidden = !v.running;
+        if (v.running) {
+            paintBar(v.running);
+            trialOut.textContent = `${v.running.trial ? '시험 실행' : '자동 클리핑'} · ${v.running.label}`;
+            return;
+        }
+        const t = v.trial;
+        if (!t || (before && before.running && !before.running.trial)) { trialOut.textContent = ''; return; }
+        trialOut.textContent = `지난 시험 (${t.when}): ${t.text}`;
+        if (t.has_files) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'btn btn-sm';
+            b.textContent = '시험 PDF 열기';
+            b.addEventListener('click', () => Daily.openPdf(true));
+            trialOut.append(b);
+        }
+        const notes = [...t.reasons.filter(() => t.status !== 'dry_run'), ...t.warnings];
+        if (notes.length) {
+            const ul = document.createElement('ul');
+            notes.slice(0, 6).forEach((n) => { const li = document.createElement('li'); li.textContent = n; ul.append(li); });
+            trialOut.append(ul);
+        }
+        if (before && before.running) {
+            const ok = t.status === 'dry_run';
+            clawdSay(ok ? 'cheer' : 'sad', { text: ok ? '시험 통과!' : '여기를 봐 주세요' });
+        }
+    }
+
+    trialBtn.addEventListener('click', async () => {
+        try {
+            const started = await Daily.run({ trial: true, question:
+                '더벨에 로그인해서 기사를 모으고, AI로 고르고 분류해 PDF까지 만들어 봐요.\n15분쯤 걸리고 AI 비용이 한 번 들어요. 시작할까요?' });
+            if (started) clawdSay('work', { prop: 'paper', text: '시험 삼아 다녀올게요!' });
+        } catch (err) {
+            trialOut.textContent = err.message;
+            clawdSay('sad');
+        }
+    });
+
+    autostartToggle.addEventListener('change', async () => {
+        const on = autostartToggle.checked;
+        autostartToggle.disabled = true;
+        try {
+            await post('/api/setup/autostart', { enabled: on });
+            autoResult.className = 'result-line is-ok';
+            autoResult.textContent = on ? 'Windows를 켜면 트레이에서 함께 시작해요.' : 'Windows 시작 때 켜지 않을게요.';
+            if (!on && state.schedule && state.schedule.by_app) {
+                autoLine('이 PC에서는 앱이 떠 있어야 자동 클리핑이 돼요. 꺼 두면 매일 직접 켜 주셔야 해요.', 'err');
+            }
+            clawdSay('hop');
+        } catch (err) {
+            autostartToggle.checked = !on;
+            autoResult.className = 'result-line is-err';
+            autoResult.textContent = err.message;
+        } finally {
+            autostartToggle.disabled = false;
+        }
+    });
+
+    async function save4() {
+        const t = timeInput.value;
+        if (!TIME_RE.test(t)) {
+            timeInput.setAttribute('aria-invalid', 'true');
+            timeInput.focus();
+            throw new Error('자동 클리핑 시각을 HH:MM 형식으로 넣어 주세요 (예: 10:10).');
+        }
+        timeInput.removeAttribute('aria-invalid');
+        const count = chosenCount();
+        if (Number.isNaN(count)) {
+            countValue.setAttribute('aria-invalid', 'true');
+            countValue.focus();
+            throw new Error(`추천 기사 수는 ${COUNT_MIN}~${COUNT_MAX}건 사이로 넣어 주세요.`);
+        }
+        clearTimeout(timeTimer);
+        // A schedule that is on follows the new time (the server sees to it).
+        await post('/api/setup', { AUTO_RUN_TIME: t, AUTO_MAX_COUNT: count, DELIVERY_DIR: deliveryInput.value.trim() });
+        if (t !== savedTime && IS_WIN) loadToggles();
+        savedTime = t;
+    }
+
+    /* ---- 7 · summary + finish -------------------------------------------- */
+    function buildSummary() {
+        const cov = coverageSummary();
+        const rows = [
+            ['Claude', state.configured, state.configured ? `연결됨 · ${chosenModel()}` : 'API 키 없음 — 1단계에서 넣어 주세요'],
+            ['더벨 계정', !!document.getElementById('thebell-id').value.trim(),
+                document.getElementById('thebell-id').value.trim()
+                    ? `${document.getElementById('thebell-id').value.trim()}${state.hasPw ? ' · 비밀번호 저장됨' : ' · 비밀번호는 브라우저에서 입력'}`
+                    : '브라우저 창에서 직접 로그인'],
+            ['기기 인증', state.keySet, state.keySet
+                ? `인증 파일 등록됨${state.keyIssued ? ' · 발급 ' + state.keyIssued : ''}`
+                : (state.agent && state.agent.registered ? '이 PC의 보안 프로그램 사용' : '아직 없음 — 로그인이 안 되면 3단계로')],
+            ['관심 목록', !!state.watchlist, state.watchlist
+                ? `피투자회사 ${state.watchlist.counts.companies}곳 · 운용사 ${state.watchlist.counts.partners}곳`
+                : '아직 없음 — 4단계에서 팀 엑셀을 올려 주세요'],
+            ['목차 업종', true, cov.industries],
+            ['수집 범위', true, cov.sections],
+            ['자동 클리핑', IS_WIN && scheduleToggle.checked,
+                IS_WIN && scheduleToggle.checked ? `평일 ${timeInput.value}` : '꺼짐 — 필요할 때 직접 시작'],
+            ['AI 추천 수', true, chosenCount() ? `약 ${chosenCount()}건 + 관심 목록 기사` : 'AI가 정하기 + 관심 목록 기사'],
+            ['예상 비용', true, state.cost && state.cost.known ? `${state.cost.name} · ${state.cost.text}` : '단가 정보 없음'],
+            ['복사 폴더', !!deliveryInput.value.trim(), deliveryInput.value.trim() || '사용 안 함'],
+        ];
+        const ul = document.getElementById('summary');
+        ul.innerHTML = '';
+        rows.forEach(([label, ok, value]) => {
+            const li = document.createElement('li');
+            li.className = ok ? 'is-ok' : '';
+            li.innerHTML = `<span data-pxi="${ok ? 'check' : 'info'}"></span><span class="sum-label"></span><span class="sum-value"></span>`;
+            li.querySelector('.sum-label').textContent = label;
+            li.querySelector('.sum-value').textContent = value;
+            ul.appendChild(li);
+        });
+        if (window.PixelIcons) PixelIcons.render(ul);
+    }
+
+    async function finish(btn) {
+        if (!state.configured) {
+            go(1);
+            msg(panel(1), 'Claude API 키가 있어야 시작할 수 있어요.', 'err');
+            return;
+        }
+        await post('/api/setup', { ONBOARDED: true });
+        btn.innerHTML = '출발!';
+        clawdSay('cheer', { big: true, text: '출발!' });
+        setTimeout(() => { window.location.href = '/'; }, REDUCED ? 0 : 700);
+    }
+
+    /* ---- submit: next (wizard) or save (settings) ------------------------ */
+    const SAVERS = { 1: save1, 2: save2, 3: async () => {}, 4: async () => {}, 5: saveCoverage, 6: save4 };
+    panels.forEach((form) => {
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const step = Number(form.dataset.step);
+            const btn = form.querySelector('button[type="submit"]');
+            msg(form, '');
+            busy(btn, true);
+            try {
+                if (step === LAST) { await finish(btn); return; }
+                await SAVERS[step](form);
+                if (WIZARD) {
+                    go(step + 1);
+                } else {
+                    msg(form, '저장했어요.', 'ok');
+                    UI.toast('저장했어요.', 'ok');
+                    clawdSay('hop', { text: '저장 완료!' });
+                }
+            } catch (err) {
+                msg(form, err.message, 'err');
+                clawdSay('sad');
+            } finally {
+                busy(btn, false);
+            }
+        });
+        // In the settings sheet, Clawd explains whichever section you are in.
+        if (!WIZARD) {
+            form.addEventListener('focusin', () => {
+                if (form.dataset.say && guideText.dataset.for !== form.dataset.step) {
+                    guideText.dataset.for = form.dataset.step;
+                    guide(form.dataset.say);
+                }
+            });
+        }
+    });
+
+    /* ---- settings of a copy used before ------------------------------------- */
+    const older = document.getElementById('older');
+    const olderOut = document.getElementById('older-result');
+
+    function showOlder(found) {
+        const list = document.getElementById('older-list');
+        older.hidden = !found.length;
+        list.innerHTML = '';
+        found.slice(0, 3).forEach((copy, i) => {
+            const li = document.createElement('li');
+            li.innerHTML = '<div><div class="older-path"></div><div class="setting-desc"></div></div><button type="button"></button>';
+            li.querySelector('.older-path').textContent = copy.path;
+            li.querySelector('.setting-desc').textContent = `${copy.holds.join(' · ')} — ${copy.used}까지 썼어요`;
+            const btn = li.querySelector('button');
+            btn.className = `btn btn-sm${i === 0 ? ' btn-primary' : ''}`;
+            btn.textContent = '가져오기';
+            btn.addEventListener('click', () => bringOlder(btn, copy.path));
+            list.appendChild(li);
+        });
+    }
+
+    async function bringOlder(btn, path) {
+        const all = older.querySelectorAll('button');
+        all.forEach((b) => { b.disabled = true; });
+        busy(btn, true);
+        olderOut.className = 'result-line is-busy';
+        olderOut.textContent = '가져오는 중이에요. 자동 클리핑까지 옮기면 1분쯤 걸려요…';
+        clawdSay('think', { prop: 'lens' });
+        try {
+            const r = await post('/api/setup/older/bring', { path });
+            clawdSay('rest');
+            clawdSay('cheer', { big: true, text: '이사 끝!' });
+            olderOut.className = 'result-line is-ok';
+            olderOut.textContent = `가져왔어요: ${r.brought.join(' · ')}`
+                + (r.left.length ? ` (${r.left.join(' · ')}은 못 가져왔어요. 한 번 다시 로그인하면 돼요)` : '');
+            setTimeout(() => { window.location.href = r.onboarded ? '/' : '/setup'; }, 2200);
+        } catch (err) {
+            clawdSay('rest');
+            clawdSay('sad');
+            olderOut.className = 'result-line is-err';
+            olderOut.textContent = err.message;
+            all.forEach((b) => { b.disabled = false; });
+            busy(btn, false);
+        }
+    }
+
+    document.querySelectorAll('[data-older-pick]').forEach((btn) => btn.addEventListener('click', async () => {
+        busy(btn, true);
+        try {
+            const r = await post('/api/setup/older/pick', {});
+            if (r.status !== 'picked') return;
+            olderOut.textContent = '';
+            showOlder(r.found);
+            older.scrollIntoView({ block: 'center', behavior: REDUCED ? 'auto' : 'smooth' });
+            document.getElementById('older-title').focus({ preventScroll: true });
+        } catch (err) {
+            UI.toast(err.message, 'error', 6000);
+        } finally {
+            busy(btn, false);
+        }
+    }));
+
+    if (WIZARD) {
+        go(1, false);
+        fetch('/api/setup/older', { cache: 'no-store' }).then((r) => r.json())
+            .then((d) => { if (d.found && !older.querySelector('li')) showOlder(d.found); }).catch(() => {});
+    } else {
+        Updates.mount();
+        guide('바꿀 항목을 고르면 제가 설명해 드릴게요.\n저장 버튼은 항목마다 따로 있어요.');
+        loadDeviceStatus();
+        loadWatchlist();
+        loadToggles();
+    }
+})();
+</script>
+{% endblock %}

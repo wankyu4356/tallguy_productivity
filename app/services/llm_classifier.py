@@ -1,754 +1,724 @@
+# `callable | None` in the signatures below is only legal at runtime under
+# Python 3.14's lazy annotations; the other service modules already opt in
+# to postponed evaluation, and this one has to as well.
+from __future__ import annotations
+
+import asyncio
 import json
 import time
 import anthropic
 
 from app.config import settings
 from app.models.schemas import (
-    ArticleInfo, ArticleRecommendation, ArticleWithContent,
-    ClassifiedOutput, ClassificationCategory, ClassificationSubcategory,
-    ClassificationSubItem,
+    ArticleInfo, ArticleRecommendation, ArticleWithContent, ClassifiedOutput,
 )
+from app.services import claude_models, taxonomy
+from app.services.llm_usage import TokenBudgetExceeded, tracker
 from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-CLASSIFICATION_TAXONOMY = """[더벨]
-1. Deal
-   A. 경영권 인수 및 매각, 투자 유치
-   B. 투자회수
-   C. 기타
-2. Industry
-   A. E&F 포트폴리오 관련 산업 업계 동향
-      - 환경/폐기물
-      - 건설/부동산
-      - 바이오/헬스케어
-   B. 기타 주요 산업 관련 업계 동향
-3. Fundraising, LP 이슈 및 GP 선정"""
-
-RECOMMEND_SYSTEM_PROMPT = """당신은 한국 금융/투자 업계의 뉴스 분석 전문가입니다.
-사모펀드(PE) 투자 전문가의 시각에서 기사의 유의미성을 판단합니다.
-
-다음 기준으로 기사를 추천해주세요:
-- Deal 관련: M&A, 투자 유치, 투자회수, IPO, 구조조정 등 거래 관련
-- Industry: PE 포트폴리오와 관련된 산업 동향 (환경/폐기물, 건설/부동산, 바이오/헬스케어)
-- Fundraising: 펀드레이징, LP 이슈, GP 선정 관련
-- 일반적인 시장 동향이나 개별 기업 실적 기사는 제외
-
-JSON 형식으로 응답해주세요."""
-
-CLASSIFY_SYSTEM_PROMPT = f"""당신은 E&F 프라이빗에쿼티(PE)의 시각에서 한국 금융/투자 뉴스를 분류하는 전문가입니다.
-기사의 **제목과 본문 내용**을 꼼꼼히 읽고, 기사의 핵심 주제가 무엇인지 정확히 파악한 뒤 분류하세요.
-
-⚠️ 중요: 기사에 표시된 "출처 섹션"은 더벨 웹사이트의 원래 분류이며, 이것이 틀린 경우가 많습니다.
-출처 섹션을 참고만 하되, 반드시 기사 본문 내용을 직접 읽고 판단하세요.
-
-다음 분류 체계에 따라 기사들을 분류하고 배치해주세요:
-
-{CLASSIFICATION_TAXONOMY}
-
-## 분류 규칙 (반드시 준수)
-
-1. **IB하우스/증권사 관련 기사** → Deal > 기타
-   - 주관 실적, 리그테이블, IB하우스 순위, 증권사 경쟁 등
-   - 예: "삼성증권 IB 실적 1위", "IPO 주관 경쟁 심화"
-
-2. **IPO/상장 관련 기사** → Deal > 투자회수
-   - IPO, 상장 추진, 상장 예비심사, 공모, 스팩(SPAC) 합병 등은 PE의 관점에서 투자회수(Exit) 수단
-   - "상장"이라는 단어가 포함되면 대부분 투자회수에 해당
-   - 예: "○○기업 IPO 추진", "코스닥 상장 준비", "상장 추진 본격화", "상장 예비심사 청구", "공모주 시장", "스팩 합병 상장"
-
-3. **CB(전환사채), BW(신주인수권부사채), 채권 발행** → Deal > 경영권 인수 및 매각, 투자 유치
-   - 자금 조달/투자 유치의 일환
-   - 예: "300억 CB 조달", "메자닌 투자", "BW 발행"
-
-4. **PF(프로젝트 파이낸싱)** → Industry > E&F 포트폴리오 관련 산업 업계 동향 > 건설/부동산
-   - PF는 건설/부동산 관련
-   - 예: "부동산 PF 리스크", "PF 구조조정"
-
-5. 위 4가지 규칙에 해당하지 않는 기사는, 기사 내용을 꼼꼼히 읽고 가장 적합한 카테고리에 분류하세요.
-   분류 판단 시 논거를 탄탄하게 세워야 합니다:
-   - 기사의 핵심 주제가 무엇인지
-   - E&F PE 관점에서 어떤 카테고리와 가장 관련이 깊은지
-   - 경계선 상의 기사는 PE 투자/운용 관점에서 더 의미 있는 쪽으로 배치
-
-## 정렬 규칙 (매우 중요 — 반드시 숙고하여 정렬)
-
-**각 하위 카테고리 내에서, 그리고 전체 article_order에서도, E&F PE의 시각에서 중요한 순으로 내림차순 배열하세요.**
-
-### 중요도 판단 기준 (우선순위 순서):
-
-**Tier 1 — 최우선 (맨 앞에 배치):**
-- E&F PE가 직접 관여하거나 포트폴리오 기업과 직접 관련된 기사
-- 1000억원 이상 대형 M&A, 바이아웃, 경영권 인수/매각
-- PE 업계 전체에 파급력 있는 규제/정책 변화 (자본시장법, 사모펀드 규제 등)
-- 대형 IPO (시가총액 5000억+ 또는 시장 주목도 높은 건)
-
-**Tier 2 — 높은 중요도:**
-- 중형 M&A (수백억원대), 주요 투자 유치/회수
-- 주요 LP(국민연금, 공제회 등)의 출자/배분 관련
-- GP 선정, 대형 블라인드펀드 결성
-- E&F 포트폴리오 관련 산업(환경/폐기물, 건설/부동산, 바이오/헬스케어)의 핵심 트렌드
-
-**Tier 3 — 보통 중요도:**
-- 소형 딜 (수십억원대), 일반적 투자 유치
-- 업종별 일반 동향 기사
-- 증권사/IB 실적, 리그테이블
-- CB/BW/메자닌 일반 발행
-
-**Tier 4 — 낮은 중요도 (뒤쪽에 배치):**
-- 개별 기업 실적 발표 (PE 관련성 낮은 경우)
-- 인사이동, 조직개편
-- 일반적 시장 코멘터리
-
-### 같은 Tier 내 정렬:
-- 거래 규모가 큰 것이 우선
-- 시장 파급력이 큰 것이 우선
-- PE/투자 관련성이 높은 것이 우선
-
-한 기사는 하나의 카테고리에만 배치됩니다.
-
-JSON 형식으로 응답해주세요. 반드시 classification_reasoning 필드에 각 기사의 분류 이유를 간단히 적어주세요.
-또한 importance_tier 필드로 각 기사의 중요도 등급(1~4)을 반드시 명시해주세요."""
+# The prompt texts live in app/services/prompts.py.
+from app.services.prompts import (  # noqa: E402  (re-exported for callers/tests)
+    CLASSIFY_OUTPUT_SPEC, CLASSIFY_STRICT_NOTES, CLASSIFY_SYSTEM_PROMPT,
+    classification_taxonomy, classify_rules, recommend_system_prompt,
+)
 
 
-def _get_client() -> anthropic.Anthropic:
-    return anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY)
+def _get_async_client() -> anthropic.AsyncAnthropic:
+    return anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
+
+
+# How many triage batches may be in flight at once.
+RECOMMEND_CONCURRENCY = 6
+# Small batches on purpose: they run in parallel, and a failed one costs less.
+RECOMMEND_BATCH_SIZE = 20
+RECOMMEND_RETRY_WAIT = 2.0     # seconds before failed batches get their second try
+# A list that got no usable answer is asked about again in pieces this small:
+# when one article is the reason, the others still get theirs.
+RECOMMEND_RETRY_SIZE = 5
+CLASSIFY_RETRY_SIZE = 8
+CLASSIFY_RETRY_WAIT = 2.0      # seconds before the second try, twice that before the third
+# Second look: articles the first pass left out although their title or summary
+# carries one of these words are judged once more, on their own, with the
+# instruction that missing one is worse than picking one too many.
+SECOND_LOOK_CORE = (
+    "회생", "법정관리", "워크아웃", "파산", "부도", "부실", "구조조정", "NPL", "부실채권",
+    "연체율", "기촉법", "채무자회생", "도산", "출자전환", "채권단", "자율협약", "경영정상화",
+    "PF", "브릿지론", "책임준공", "캠코", "자산관리공사", "구조혁신펀드", "기업구조혁신",
+    "등급 하향", "유동성 위기", "고정이하여신",
+)
+SECOND_LOOK_DEAL = (
+    "경영권 매각", "매각 주관", "우선협상", "예비입찰", "본입찰", "원매자", "인수 후보",
+    "인수전", "매물", "매각 추진", "투자금 회수", "엑시트", "블록딜", "구주매출",
+)
+SECOND_LOOK_MAX = 40
+
+# Optional request features a model or SDK may not take (effort, structured
+# output). Learned per model at the first rejection, so one refusal doesn't
+# cost every later call a failed round trip.
+_UNSUPPORTED: dict[str, set[str]] = {}
+
+
+def _learned(kind: str, toc: taxonomy.Toc | None = None) -> str:
+    """Recent human corrections as prompt examples ("" when there are none)."""
+    try:
+        from app.services import learned
+        return (learned.recommend_examples_block() if kind == "recommend"
+                else learned.classify_examples_block(toc))
+    except Exception as e:
+        logger.debug(f"수정 사례 불러오기 실패: {e}")
+        return ""
+
+
+def _watchlist(toc: taxonomy.Toc | None = None) -> str:
+    """The team's company watchlist as a prompt section (says so when empty)."""
+    try:
+        from app.services import watchlist
+        return watchlist.prompt_block(toc)
+    except Exception as e:      # advisory: a damaged file must not stop a run
+        logger.warning(f"관심 목록 불러오기 실패: {e}")
+        return ""
+
+
+def _cached_system(text: str) -> list[dict]:
+    """One system block marked for the prompt cache. Below the model's minimum
+    cacheable length the mark is simply ignored."""
+    return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+
+
+def _text_of(response) -> str:
+    """The answer in a reply, its last text block. "" when the model gave none:
+    it declined, was cut off, or could not keep to the format (billed anyway)."""
+    stop = getattr(response, "stop_reason", None)
+    if stop in ("refusal", "schema_enforcement_failed", "max_tokens"):
+        logger.warning(f"Claude 응답을 쓸 수 없음 | stop_reason={stop}")
+        return ""
+    texts = [b.text for b in getattr(response, "content", []) if getattr(b, "type", None) == "text"]
+    return texts[-1] if texts else ""
+
+
+def _request_kwargs(model: str, base: dict, effort: str | None, schema: dict | None) -> dict:
+    kwargs = dict(base)
+    skip = _UNSUPPORTED.get(model, set())
+    oc: dict = {}
+    if effort and "effort" not in skip:
+        oc["effort"] = effort
+    if schema and "format" not in skip:
+        oc["format"] = {"type": "json_schema", "schema": schema}
+    if oc:
+        kwargs["output_config"] = oc
+    return kwargs
+
+
+async def _call_llm(client, stage: str, *, model: str, system, messages,
+                    max_tokens: int, effort: str | None = None,
+                    schema: dict | None = None):
+    """One Messages call: budget check, a stand-in for a retired model, graceful
+    feature fallback, usage record."""
+    usage = tracker()
+    usage.check_budget()
+    model = claude_models.successor(model)
+    while True:
+        base = dict(model=model, max_tokens=max_tokens, system=system, messages=messages)
+        kwargs = _request_kwargs(model, base, effort, schema)
+        try:
+            response = await client.messages.create(**kwargs)
+            break
+        except anthropic.NotFoundError:         # retired since the last daily look
+            model = await claude_models.replace_retired(model)
+            if not model:
+                raise
+        except (TypeError, anthropic.BadRequestError) as e:
+            oc = kwargs.get("output_config")
+            if not oc:
+                raise
+            msg = str(e).lower()
+            drop = ("effort" if "effort" in oc and ("effort" in msg or "format" not in oc)
+                    else "format")
+            _UNSUPPORTED.setdefault(model, set()).add(drop)
+            logger.warning(f"[{stage}] {model}: '{drop}' 미지원 — 빼고 재시도 | {str(e)[:120]}")
+    usage.record(stage, model, getattr(response, "usage", None))
+    return response
+
+
+# --- Triage (title + summary) ------------------------------------------------
+# The model returns only what it would keep, as {number, score, short reason}.
+# It used to return an entry *and a reason* for every article, rejected ones
+# included — output tokens cost five times input, and ~85% of that output
+# described articles nobody would read about. Choosing the final N happens here
+# in code, across all batches: per-batch quotas rounded small targets down to
+# zero and capped a batch that happened to hold the day's best articles.
+# The score comes last because a list whose items end in free text may stop
+# after its first item.
+_RECOMMEND_SCHEMA = {
+    "type": "object",
+    "properties": {"picks": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"n": {"type": "integer"}, "r": {"type": "string"},
+                       "s": {"type": "integer"}},
+        "required": ["n", "r", "s"], "additionalProperties": False}}},
+    "required": ["picks"], "additionalProperties": False,
+}
+_FAILED_REASON = "자동 추천 실패 - 수동 선택 필요"
+
+
+def _recommend_prompt(numbered: list[tuple[int, ArticleInfo]], total: int,
+                      max_count: int | None, flags: dict[str, str] | None = None,
+                      second_look: bool = False) -> str:
+    flags = flags or {}
+    lines = "\n".join(
+        f"[{n}] {a.title} | {a.subcategory} | {a.summary or '요약 없음'}"
+        + (f" [관심: {flags[a.id]}]" if a.id in flags else "") for n, a in numbered)
+    target = ""
+    if max_count:
+        target = (f"\n참고: 전체 {total}건 중 약 {max_count}건을 최종으로 씁니다. 개수는 프로그램이 "
+                  "점수 순으로 맞추니, 몇 건을 고를지 신경 쓰지 말고 점수만 정확히 매기세요.")
+    if second_look:
+        head = ("아래 기사는 1차 선별에서 빠졌지만 유암코 업무와 닿는 말이 들어 있습니다.\n"
+                "놓치면 안 되는 기사가 섞여 있을 수 있으니 한 건씩 다시 보고 점수를 매겨 주세요.")
+    else:
+        head = "아래 기사 중 유암코 업무에 쓸 기사를 골라 점수를 매겨 주세요."
+    return f"""{head}
+3 = 반드시 포함, 2 = 포함 권장, 1 = 관련은 있음(개수를 채울 때 씀). 그보다 낮은 기사는 출력하지 마세요.
+2와 1 사이에서 애매하면 2를 주세요. 빠뜨리는 것이 하나 더 고르는 것보다 나쁩니다.{target}
+
+기사 목록:
+{lines}
+
+JSON으로만 답하세요: {{"picks":[{{"n":기사번호,"r":"이유 20자 이내","s":점수}}]}}"""
+
+
+def _parse_picks(text: str, numbered: list[tuple[int, ArticleInfo]]) -> dict[str, tuple[int, str]] | None:
+    """{article_id: (score 1-3, reason)} or None if the reply can't be read."""
+    raw = _extract_json(text)
+    if not raw:
+        return None
+    try:
+        picks = json.loads(raw).get("picks")
+    except (json.JSONDecodeError, AttributeError):
+        return None
+    if not isinstance(picks, list):
+        return None
+    by_n = dict(numbered)
+    out: dict[str, tuple[int, str]] = {}
+    for p in picks:
+        try:
+            a = by_n.get(int(p["n"]))
+            score = int(p.get("s", 2))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if a is not None and score >= 1:
+            out[a.id] = (min(score, 3), str(p.get("r", ""))[:60])
+    return out
+
+
+def _second_look_terms() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(restructuring words, deal words), the team's own topic search words added."""
+    core, deal = list(SECOND_LOOK_CORE), list(SECOND_LOOK_DEAL)
+    try:
+        from app.services import watchlist
+        data = watchlist.load() or {}
+        for kind, groups in (data.get("hints") or {}).items():
+            for h in groups:
+                (deal if kind == "sale_market" else core).extend(t for t in h.get("terms", []) if len(t) >= 2)
+    except Exception as e:      # advisory only
+        logger.debug(f"검색어 불러오기 실패: {e}")
+    return tuple(dict.fromkeys(core)), tuple(dict.fromkeys(deal))
+
+
+def _second_look(articles: list[ArticleInfo], scores: dict[str, tuple[int, str]],
+                 skip: set[str]) -> list[ArticleInfo]:
+    """Articles the first pass dropped (or only put in reserve) whose text has
+    a word that usually means UAMCO cares — restructuring words first."""
+    core, deal = _second_look_terms()
+    ranked = []
+    for i, a in enumerate(articles):
+        if a.id in skip or scores.get(a.id, (0, ""))[0] >= 2:
+            continue
+        text = f"{a.title} {a.summary or ''}"
+        if any(w in text for w in core):
+            ranked.append((0, i, a))
+        elif any(w in text for w in deal):
+            ranked.append((1, i, a))
+    ranked.sort()
+    return [a for _, _, a in ranked[:SECOND_LOOK_MAX]]
+
+
+def _choose(articles: list[ArticleInfo], scores: dict[str, tuple[int, str]],
+            locked: dict[str, tuple[int, str]], max_count: int | None) -> list[str]:
+    """The final picks, best first. Locked ones (UAMCO and listed companies)
+    are always in. Without a count: everything scored 2 or 3. With one: the
+    best up to about that many — topped up with the 1s when short."""
+    order = {a.id: i for i, a in enumerate(articles)}
+    merged = dict(scores)
+    for aid, (score, reason) in locked.items():
+        if merged.get(aid, (0, ""))[0] < score:
+            merged[aid] = (score, reason)
+    rank = sorted(merged, key=lambda aid: (aid not in locked, -merged[aid][0], order[aid]))
+    if not max_count:
+        return [aid for aid in rank if aid in locked or merged[aid][0] >= 2]
+    chosen = [aid for aid in rank if aid in locked]
+    for aid in rank:
+        if len(chosen) >= max_count:
+            break
+        if aid not in locked:
+            chosen.append(aid)
+    return chosen
+
+
+async def _run_batch_api(client, model: str, requests: list[dict],
+                         timeout: float = 2400, poll: float = 20) -> dict[str, object] | None:
+    """Run requests through the Message Batches API (half price, not instant).
+
+    Returns {custom_id: message}, or None if the batch could not be used —
+    the caller then makes the calls directly, so cost is the only thing lost.
+    """
+    try:
+        batch = await client.messages.batches.create(requests=requests)
+        logger.info(f"[배치] 생성 | id={batch.id} | 요청 {len(requests)}건")
+        waited = 0.0
+        while batch.processing_status != "ended":
+            if waited >= timeout:
+                logger.warning(f"[배치] {timeout:.0f}초 안에 끝나지 않음 — 직접 호출로 전환")
+                return None
+            await asyncio.sleep(poll)
+            waited += poll
+            batch = await client.messages.batches.retrieve(batch.id)
+        out: dict[str, object] = {}
+        results = await client.messages.batches.results(batch.id)
+        async for item in results:
+            if getattr(item.result, "type", "") == "succeeded":
+                out[item.custom_id] = item.result.message
+        logger.info(f"[배치] 완료 | 성공 {len(out)}/{len(requests)} | 대기 {waited:.0f}초")
+        return out
+    except TokenBudgetExceeded:
+        raise
+    except Exception as e:
+        logger.warning(f"[배치] 사용 불가 — 직접 호출로 전환 | {type(e).__name__}: {str(e)[:150]}")
+        return None
 
 
 async def recommend_articles(
     articles: list[ArticleInfo],
     max_count: int | None = None,
+    on_step: callable | None = None,
+    use_batch: bool = False,
+    *,
+    model: str | None = None,
+    rehearsal: bool = False,
 ) -> list[ArticleRecommendation]:
-    """Use Claude to recommend which articles are worth including.
+    """Pick the articles worth clipping.
+
+    Recall comes first: an article that names UAMCO or a company on the team's
+    watchlist is always kept; the model scores the rest 3/2/1; articles it
+    passed over that still carry restructuring or deal words get a second,
+    separate look. The final count is chosen here, across all batches.
 
     Args:
-        articles: List of articles to evaluate.
-        max_count: If given, recommend approximately this many articles.
+        articles: Articles to evaluate.
+        max_count: If given, keep about this many (best scores first; the
+            watchlist articles are kept even beyond it).
+        on_step: Called as (done, total, message) as batches complete.
+        use_batch: Send through the Batches API (unattended runs only).
+        model: Use this one instead of the one in the settings.
+        rehearsal: A replay to judge a model by. It leaves no record, and gets
+            no examples of past corrections, since those are the answers.
     """
     if not articles:
         return []
 
-    client = _get_client()
+    client = _get_async_client()
+    model = model or claude_models.triage()
+    numbered_all = list(enumerate(articles, start=1))
+    size = RECOMMEND_BATCH_SIZE
+    batches = [numbered_all[i:i + size] for i in range(0, len(numbered_all), size)]
+    total_batches = len(batches)
+    started = time.monotonic()
+    toc = taxonomy.current()
+    try:
+        from app.services import watchlist
+        locked = watchlist.must_picks(articles)
+    except Exception as e:      # the model still reads the list; never stop a run for this
+        logger.warning(f"관심 목록 대조 실패: {e}")
+        locked = {}
+    flags = {aid: reason for aid, (_, reason) in locked.items()}
+    system = _cached_system(recommend_system_prompt(toc) + _watchlist(toc)
+                            + ("" if rehearsal else _learned("recommend")))
+    base = lambda nb, second=False: dict(   # noqa: E731
+        model=model, max_tokens=4096, system=system,
+        messages=[{"role": "user", "content": _recommend_prompt(
+            nb, len(articles), max_count, flags, second_look=second)}])
 
-    # Split articles into batches to avoid exceeding max_tokens.
-    # Each recommendation ≈ 30-50 tokens; 4096 tokens fits ~80 articles safely.
-    batch_size = 60
-    all_recommendations: list[ArticleRecommendation] = []
+    scores: dict[str, tuple[int, str]] = {}
+    failed_batches: list[tuple[int, list]] = []
 
-    for batch_start in range(0, len(articles), batch_size):
-        batch = articles[batch_start:batch_start + batch_size]
-        batch_text = "\n".join([
-            f"[{a.id}] {a.title} (카테고리: {a.subcategory})\n  요약: {a.summary or '없음'}"
-            for a in batch
-        ])
+    def absorb(batch_no, nb, text: str | None, second: bool = False) -> None:
+        picks = _parse_picks(text, nb) if text is not None else None
+        if picks is None:
+            logger.warning(f"Recommend batch {batch_no}/{total_batches}: 응답 해석 실패")
+            if not second:      # a failed second look just leaves the first verdict
+                failed_batches.append((batch_no, nb))
+            return
+        for aid, pick in picks.items():         # a second look only ever raises a score
+            if pick[0] > scores.get(aid, (0, ""))[0]:
+                scores[aid] = pick
 
-        batch_count_instruction = ""
-        if max_count is not None:
-            batch_ratio = max_count * len(batch) / len(articles)
-            batch_count_instruction = f"\n\n**중요: 이 묶음 {len(batch)}개 기사 중 약 {int(batch_ratio)}개 내외로 추천해주세요.**"
+    if on_step:
+        on_step(0, total_batches,
+                f"{len(articles)}개 기사를 {total_batches}개 묶음으로 나눠 분석 중")
 
-        batch_prompt = f"""다음 기사 목록에서 PE 투자 전문가에게 유의미한 기사를 추천해주세요.{batch_count_instruction}
+    pending = list(enumerate(batches, start=1))
+    if use_batch and settings.LLM_USE_BATCH:
+        tracker().check_budget()
+        requests = [{"custom_id": f"b{no}",
+                     "params": _request_kwargs(model, base(nb), "low", _RECOMMEND_SCHEMA)}
+                    for no, nb in pending]
+        done = await _run_batch_api(client, model, requests)
+        if done is not None:
+            still = []
+            for no, nb in pending:
+                msg = done.get(f"b{no}")
+                if msg is None:
+                    still.append((no, nb))      # failed inside the batch: call directly
+                    continue
+                tracker().record("recommend", model, getattr(msg, "usage", None), batch=True)
+                absorb(no, nb, _text_of(msg))
+            pending = still
 
-기사 목록:
-{batch_text}
+    sem = asyncio.Semaphore(RECOMMEND_CONCURRENCY)
+    done_count = total_batches - len(pending)
 
-다음 JSON 형식으로 응답해주세요:
-{{
-  "recommendations": [
-    {{
-      "article_id": "기사ID",
-      "recommended": true/false,
-      "reason": "추천/비추천 이유 (간단히)"
-    }}
-  ]
-}}"""
+    async def run_live(batch_no: int | str, nb, second: bool = False, counted: bool = True) -> None:
+        nonlocal done_count
+        async with sem:
+            t0 = time.monotonic()
+            try:
+                response = await _call_llm(client, "recommend", effort="low",
+                                           schema=_RECOMMEND_SCHEMA, **base(nb, second))
+                absorb(batch_no, nb, _text_of(response), second)
+                logger.info(f"Recommend {'다시 보기 ' if second else ''}batch {batch_no}/{total_batches} "
+                            f"({time.monotonic() - t0:.1f}s)")
+            except TokenBudgetExceeded:
+                raise
+            except Exception as e:
+                logger.error(f"Recommend batch {batch_no}/{total_batches} failed: {e}", exc_info=True)
+                if not second:
+                    failed_batches.append((batch_no, nb))
+        if counted and not second:
+            done_count += 1
+            if on_step:
+                on_step(done_count, total_batches, f"{done_count}/{total_batches}번째 묶음 완료")
 
+    await asyncio.gather(*(run_live(no, nb) for no, nb in pending))
+    if failed_batches:
+        # One more try, in smaller pieces — neither a transient error nor one
+        # awkward article should leave twenty for someone to sort by hand.
+        retry, failed_batches[:] = list(failed_batches), []
+        logger.info(f"Recommend: 실패한 묶음 {len(retry)}개를 {RECOMMEND_RETRY_SIZE}건씩 재시도")
+        if on_step:
+            on_step(total_batches, total_batches, f"실패한 묶음 {len(retry)}개 다시 시도 중")
+        await asyncio.sleep(RECOMMEND_RETRY_WAIT)
+        await asyncio.gather(*(run_live(f"{no}-{i // RECOMMEND_RETRY_SIZE + 1}",
+                                        nb[i:i + RECOMMEND_RETRY_SIZE], counted=False)
+                               for no, nb in retry for i in range(0, len(nb), RECOMMEND_RETRY_SIZE)))
+    failed_ids = {a.id for _, nb in failed_batches for _, a in nb}
+
+    # Second look at what the first pass passed over.
+    again = _second_look(articles, scores, skip=failed_ids | set(locked))
+    rescued: set[str] = set()
+    if again:
+        if on_step:
+            on_step(total_batches, total_batches, f"빠진 기사 {len(again)}개 다시 보는 중")
+        before = {aid: v[0] for aid, v in scores.items()}
+        again_ids = {a.id for a in again}
+        numbered_again = [(n, a) for n, a in numbered_all if a.id in again_ids]
+        groups = [numbered_again[i:i + size] for i in range(0, len(numbered_again), size)]
+        await asyncio.gather(*(run_live(f"R{i}", nb, second=True)
+                               for i, nb in enumerate(groups, start=1)))
+        rescued = {a.id for a in again
+                   if scores.get(a.id, (0, ""))[0] >= 2 and before.get(a.id, 0) < 2}
+        logger.info(f"Recommend 다시 보기: {len(again)}개 중 {len(rescued)}개 추가")
+
+    chosen = _choose(articles, {k: v for k, v in scores.items() if k not in failed_ids},
+                     {k: v for k, v in locked.items() if k not in failed_ids}, max_count)
+    chosen_set = set(chosen)
+    reason_of = {**scores, **{k: v for k, v in locked.items()
+                              if v[0] >= scores.get(k, (0, ""))[0]}}
+
+    recs = []
+    for a in articles:
+        if a.id in failed_ids:
+            recs.append(ArticleRecommendation(article_id=a.id, recommended=True,
+                                              reason=_FAILED_REASON, failed=True))
+        else:
+            recs.append(ArticleRecommendation(
+                article_id=a.id, recommended=a.id in chosen_set,
+                reason=reason_of[a.id][1] if a.id in chosen_set else ""))
+    logger.info(
+        f"Recommend done: {len(chosen_set)}/{len(articles)} picked "
+        f"(관심 목록 {len(set(locked) & chosen_set)}, 다시 보기 {len(rescued & chosen_set)}), "
+        f"{len(failed_ids)} failed, {total_batches} batches in {time.monotonic() - started:.1f}s"
+    )
+    if not rehearsal:
+        _save_eval("recommend", {
+            "model": claude_models.successor(model), "max_count": max_count,
+            "taxonomy": taxonomy.VERSION,
+            "industries": [i.code for i in toc.industries],
+            "articles": [{"id": a.id, "title": a.title, "section": a.subcategory,
+                          "summary": a.summary} for a in articles],
+            "picked": sorted(chosen_set), "scores": {k: v[0] for k, v in scores.items()},
+            "locked": sorted(locked), "rescued": sorted(rescued),
+            "failed": sorted(failed_ids),
+        })
+    return recs
+
+
+def _save_eval(stage: str, payload: dict) -> None:
+    try:
+        from app.services import eval_store
+        eval_store.save(stage, payload)
+    except Exception as e:   # the record is a by-product; never fail a run for it
+        logger.debug(f"eval 기록 실패: {e}")
+
+
+# --- Classification -----------------------------------------------------------
+# Request layout, stable part first so a retry reads it from the prompt cache
+# at a tenth of the input price:
+#   system  = role + taxonomy and rules + watchlist + review edits   [cached]
+#   user[0] = the articles            (identical across retries)    [cached]
+#   user[1] = mode notes + output spec (differs for a re-classification)
+# The reply is one small object per article: number, taxonomy code, tier.
+# The headings themselves live in app/services/taxonomy.py; which industries
+# have one is a setting, so the schema is built from the table a run uses.
+def _classify_schema(toc: taxonomy.Toc) -> dict:
+    return {
+        "type": "object",
+        "properties": {"items": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"n": {"type": "integer"},
+                           "c": {"type": "string", "enum": list(toc.codes)},
+                           "t": {"type": "integer"}},
+            "required": ["n", "c", "t"], "additionalProperties": False}}},
+        "required": ["items"], "additionalProperties": False,
+    }
+
+
+_OUTPUT_SPEC = CLASSIFY_OUTPUT_SPEC
+_STRICT_NOTES = CLASSIFY_STRICT_NOTES
+
+
+def _build_tree(items: list, id_by_n: dict[int, str], toc: taxonomy.Toc
+                ) -> tuple[ClassifiedOutput, dict[str, int], dict[str, str]]:
+    """Pour the compact reply into the table of contents.
+
+    Returns (output, tiers, codes), the last two keyed by article id for the
+    articles the reply placed. Within a heading the more important come first
+    (the model's own order breaks ties); article_order follows the contents.
+    """
+    tree = toc.empty_tree()
+    slot = toc.slots(tree)
+    tiers: dict[str, int] = {}
+    codes: dict[str, str] = {}
+    for it in items:
         try:
-            response = client.messages.create(
-                model=settings.CLAUDE_MODEL,
-                max_tokens=8192,
-                system=RECOMMEND_SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": batch_prompt}],
-            )
+            aid = id_by_n.get(int(it["n"]))
+            code = str(it["c"]).strip()
+            tier = max(1, min(4, int(it.get("t", 3))))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if aid is None or code not in slot or aid in codes:
+            continue
+        codes[aid] = code
+        tiers[aid] = tier
+        slot[code].append(aid)
+    for ids in slot.values():
+        ids.sort(key=lambda aid: tiers[aid])
+    return ClassifiedOutput(categories=tree, article_order=toc.order(slot)), tiers, codes
 
-            text = response.content[0].text
-            json_match = _extract_json(text)
-            if json_match:
-                data = json.loads(json_match)
-                batch_recs = [
-                    ArticleRecommendation(**r)
-                    for r in data.get("recommendations", [])
-                ]
-                all_recommendations.extend(batch_recs)
-                rec_count = sum(1 for r in batch_recs if r.recommended)
-                logger.info(f"Recommend batch {batch_start // batch_size + 1}: {rec_count}/{len(batch_recs)} recommended")
-            else:
-                logger.warning(f"Recommend batch {batch_start // batch_size + 1}: JSON extraction failed, marking batch for manual selection")
-                all_recommendations.extend([
-                    ArticleRecommendation(article_id=a.id, recommended=True, reason="자동 추천 실패 - 수동 선택 필요")
-                    for a in batch
-                ])
-        except Exception as e:
-            logger.error(f"LLM recommendation batch failed: {e}", exc_info=True)
-            all_recommendations.extend([
-                ArticleRecommendation(article_id=a.id, recommended=True, reason="자동 추천 실패 - 수동 선택 필요")
-                for a in batch
-            ])
 
-    if all_recommendations:
-        return all_recommendations
+def _park(result: ClassifiedOutput, ids: list[str], toc: taxonomy.Toc) -> None:
+    """File articles nobody placed under the fallback heading, at its end."""
+    if not ids:
+        return
+    slot = toc.slots(result.categories)
+    slot[taxonomy.FALLBACK_CODE].extend(ids)
+    result.article_order = toc.order(slot)
 
-    return [ArticleRecommendation(article_id=a.id, recommended=True, reason="자동 추천 실패 - 수동 선택 필요") for a in articles]
+
+def _items_of(response) -> list:
+    """The entries of a classification reply; [] when there are none to read."""
+    text = _text_of(response)
+    raw = _extract_json(text)
+    data = json.loads(raw) if raw else None
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        logger.error(f"분류 응답을 읽지 못함 (첫 500자): {text[:500]}")
+        return []
+    return items
+
+
+async def _classify_some(client, model: str, system, some: list, limit: int,
+                         effort: str | None, schema: dict) -> list:
+    """A small call for a few of the articles; [] when it fails."""
+    text = "\n---\n".join(
+        f"[{n}] 제목: {a.info.title}\n출처 섹션(참고용): {a.info.subcategory}\n본문:\n{a.content[:limit]}"
+        for n, a in some)
+    try:
+        response = await _call_llm(
+            client, "classify-missing", model=model, system=system,
+            messages=[{"role": "user", "content": "기사들:\n" + text + "\n\n" + _OUTPUT_SPEC}],
+            max_tokens=8192, effort=effort, schema=schema)
+        wanted = {n for n, _ in some}
+        got = [i for i in _items_of(response) if isinstance(i, dict) and i.get("n") in wanted]
+        logger.info(f"Classification: {len(some)}건 중 {len(got)}건 추가 분류")
+        return got
+    except TokenBudgetExceeded:
+        raise
+    except Exception as e:
+        logger.warning(f"기사 {len(some)}건 추가 분류 실패: {e}")
+        return []
 
 
 async def classify_articles(
     articles: list[ArticleWithContent],
     strict: bool = False,
     previous_issues: str = "",
+    *,
+    model: str | None = None,
+    rehearsal: bool = False,
 ) -> ClassifiedOutput:
-    """Use Claude to classify articles into the taxonomy.
+    """Sort articles into the table of contents.
 
     Args:
         articles: Articles with content to classify.
-        strict: If True, use stricter prompt demanding thoroughness and
-                validate that no major categories are empty. Used on retries.
-        previous_issues: Description of issues from a previous classification
-                         attempt (e.g. "투자회수 카테고리가 비어있었습니다").
+        strict: A user-requested re-classification: deeper reasoning, and
+                `previous_issues` is passed along as what to look at again.
+        model, rehearsal: As in recommend_articles().
     """
     if not articles:
         return ClassifiedOutput()
-
-    client = _get_client()
-
-    content_limit = 4000 if strict else 1500
-    articles_text = "\n---\n".join([
-        f"[{a.info.id}] 제목: {a.info.title}\n출처 섹션(참고용): {a.info.subcategory}\n본문:\n{a.content[:content_limit]}"
-        for a in articles
-    ])
-
-    # Build strict mode additions
-    strict_block = ""
-    if strict:
-        strict_block = """
-## ⚠️ 재분류 모드 — 이전 분류가 부정확하여 다시 분류합니다. 더 엄밀하게 분류하고 정렬해주세요.
-
-### 재분류 시 반드시 준수할 사항:
-
-**[분류 정확성]**
-1. **모든 하위 카테고리에 기사가 최소 1개 이상 배정되어야 합니다.** 비어있는 카테고리가 있으면 안 됩니다.
-   - 특히 Deal > 투자회수, Deal > 기타, Fundraising 카테고리를 꼼꼼히 확인하세요.
-   - IPO, 상장, 공모, 스팩(SPAC), 세컨더리, 투자 엑싯, 회수 관련 기사가 있다면 반드시 '투자회수'에 배정하세요.
-2. **기사 내용을 처음부터 끝까지 꼼꼼히 다시 읽고**, 키워드뿐 아니라 기사의 핵심 맥락을 파악하여 분류하세요.
-3. **경계선 상의 기사는 더 넓은 해석을 적용**하세요:
-   - "상장" 언급 → 투자회수 우선 검토
-   - "펀드" "출자" "LP" "GP" 언급 → Fundraising 우선 검토
-   - "M&A" "인수" "매각" "투자" 언급 → Deal > 경영권 인수 및 매각, 투자 유치 우선 검토
-4. **분류 이유(classification_reasoning)를 더 구체적으로** 작성하세요. 어떤 문장/키워드를 근거로 분류했는지 명시하세요.
-
-**[정렬 정확성]**
-5. **각 하위 카테고리 내 정렬을 처음부터 다시 검토하세요.** 이전 정렬이 부정확했을 수 있습니다.
-   - 거래 규모, 시장 파급력, PE 관련성을 기준으로 하나하나 비교하여 순서를 결정하세요.
-   - 단순히 기사 제목 순이나 크롤링 순서가 아닌, 실질적 중요도 순이어야 합니다.
-6. **importance_tier를 반드시 명시하세요.** 각 기사에 Tier 1~4를 부여하고, 같은 카테고리 내에서 Tier가 낮은(더 중요한) 기사가 앞에 와야 합니다.
-"""
-        if previous_issues:
-            strict_block += f"""
-### 이전 분류의 문제점 (반드시 수정):
-{previous_issues}
-"""
-
-    prompt = f"""다음 기사들을 아래 분류 체계에 따라 분류해주세요.
-
-{CLASSIFICATION_TAXONOMY}
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-## 분류 규칙 (우선순위 순서대로 적용)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-### 규칙 1: M&A, 인수, 매각, 투자 유치 → Deal > 경영권 인수 및 매각, 투자 유치 (acquisition_investment)
-대상: 경영권 인수/매각, 지분 인수/매각, 투자 유치, SI(전략적 투자), FI(재무적 투자),
-     CB(전환사채) 발행, BW(신주인수권부사채), 메자닌 투자, 유상증자, 자금조달,
-     구조조정/워크아웃 중 매각/투자 관련, 인수전, 매물로 나온 기업, 실사(DD) 진행,
-     SPA 체결, 우선협상대상자 선정, LOI 제출, 빅딜, 블록딜(지분 매각)
-예시:
-  ✅ "○○기업 인수전 3파전" → acquisition_investment
-  ✅ "PE, ○○지분 매각 추진" → acquisition_investment
-  ✅ "300억 CB 조달" → acquisition_investment (자금조달/투자유치)
-  ✅ "○○, 시리즈B 500억 투자유치" → acquisition_investment
-  ✅ "○○ 매각 본입찰 실시" → acquisition_investment
-  ✅ "블록딜로 지분 정리" → acquisition_investment (지분 매각)
-
-### 규칙 2: IPO, 상장, 투자회수(Exit) → Deal > 투자회수 (exit)
-대상: IPO 추진/준비, 상장 예비심사, 코스닥/코스피 상장, 공모, 스팩(SPAC) 합병,
-     PE의 투자금 회수, 세컨더리 매각(투자자 간 지분 거래로 Exit하는 경우),
-     구주매출, 오버행(상장 후 지분 매각 이슈), 보호예수 해제
-예시:
-  ✅ "○○기업 IPO 추진" → exit
-  ✅ "코스닥 상장 예비심사 청구" → exit
-  ✅ "PE, 상장으로 투자금 회수" → exit
-  ✅ "스팩 합병 상장 추진" → exit
-  ✅ "보호예수 해제 물량 출회" → exit
-
-### 규칙 3: IB/증권사 실적, 리그테이블, 주관 경쟁 → Deal > 기타 (etc)
-대상: IB하우스 순위, 주관 실적, 리그테이블, 증권사 IB 부문 실적/경쟁,
-     ECM/DCM 시장 동향(특정 딜이 아닌 시장 전체 흐름), 자문사 선임(특정 딜보다 IB 업계 관점이 중심인 경우)
-예시:
-  ✅ "삼성증권 IB 실적 1위" → etc (Deal > 기타)
-  ✅ "올해 ECM 주관 경쟁 심화" → etc (Deal > 기타)
-  ✅ "IPO 주관사 순위 변동" → etc (Deal > 기타)
-  ⚠️ 단, 특정 기업의 IPO 자체 기사("○○기업 IPO 추진")는 exit로 분류
-
-### 규칙 4: 환경/폐기물 산업 → Industry > E&F 포트폴리오 > 환경/폐기물 (environment_waste)
-대상: 폐기물 처리, 환경 규제, 탄소배출권, ESG(환경 관련), 재활용, 소각장,
-     환경오염, 매립지, 폐기물 업체 동향
-예시:
-  ✅ "폐기물 처리업체 인허가 강화" → environment_waste
-  ✅ "탄소배출권 거래 시장 동향" → environment_waste
-
-### 규칙 5: 건설/부동산/PF → Industry > E&F 포트폴리오 > 건설/부동산 (construction_realestate)
-대상: 건설사 동향, 부동산 시장, PF(프로젝트 파이낸싱), 분양, 재건축/재개발,
-     SOC(사회간접자본), 인프라 투자, 건설 수주, 부동산 개발
-예시:
-  ✅ "부동산 PF 리스크 확대" → construction_realestate
-  ✅ "○○건설 수주 실적" → construction_realestate
-  ✅ "재건축 규제 완화" → construction_realestate
-
-### 규칙 6: 바이오/헬스케어/제약 → Industry > E&F 포트폴리오 > 바이오/헬스케어 (bio_healthcare)
-대상: 제약사, 바이오텍, 헬스케어, 의료기기, 신약 개발, 기술이전(L/O),
-     임상시험, FDA/식약처 승인, 병원/의료 서비스
-예시:
-  ✅ "○○바이오 신약 임상 3상 진입" → bio_healthcare
-  ✅ "제약사 기술이전 계약" → bio_healthcare
-
-### 규칙 7: 기타 산업 동향 → Industry > 기타 주요 산업 관련 업계 동향 (industry_etc)
-대상: 위 3개 포트폴리오 산업(환경, 건설, 바이오)에 해당하지 않는 산업 동향
-     (IT, 유통, 에너지, 식품, 자동차, 금융 등 기타 산업의 업계 동향)
-예시:
-  ✅ "반도체 업황 회복세" → industry_etc
-  ✅ "유통업계 구조조정" → industry_etc
-
-### 규칙 8: 펀드레이징/LP/GP → Fundraising, LP 이슈 및 GP 선정 (fundraising)
-대상: 블라인드펀드 결성, 프로젝트펀드, LP(유한책임사원) 출자, GP(무한책임사원) 선정,
-     국민연금/공제회 등 기관투자자 출자, 펀드 클로징, 앵커 LP 확보,
-     GP 탈락/선정, 운용사 설립/인가
-예시:
-  ✅ "○○PE 1조원 블라인드펀드 결성" → fundraising
-  ✅ "국민연금 PE 출자 확대" → fundraising
-  ✅ "신규 GP 운용사 설립 러시" → fundraising
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-## 주의사항 (자주 틀리는 케이스)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-1. **"출처 섹션"을 맹신하지 마세요.** 출처가 "Deals - ECM"이어도 본문이 바이오 산업 동향이면 bio_healthcare입니다.
-2. **"Investors - PEF/VC" 섹션 기사**를 무조건 한 곳에 넣지 마세요:
-   - PE가 특정 기업을 인수/매각하는 내용 → acquisition_investment
-   - PE의 투자 회수/Exit 내용 → exit
-   - PE 펀드 결성/LP 출자 내용 → fundraising
-   - PE 업계 전반 동향 → Deal > 기타
-3. **"Investors - IB" 섹션 기사**도 마찬가지:
-   - IB 업계 전체 동향/순위 → Deal > 기타
-   - 특정 딜의 자문/주관 내용이 핵심이면 → 해당 딜의 성격에 따라 분류
-4. **제목에 "인수"가 있어도** 본문을 읽어보면 산업 동향 기사일 수 있습니다. 본문 확인 필수.
-5. **"Deals - PF" 섹션** → 대부분 construction_realestate가 맞지만, PF 관련 금융상품/구조화 기사는 Deal > 기타일 수 있습니다.
-6. **블록딜**: 투자자가 보유 지분을 장내에서 대량 매각하는 것.
-   - PE/VC가 Exit 목적이면 → exit
-   - 대주주의 지분 정리/경영권 변동이면 → acquisition_investment
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-## 정렬 규칙
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-각 카테고리 내 + article_order 전체에서, E&F PE 중요도 내림차순.
-- E&F 포트폴리오 직접 관련 > 대형 딜 > 소형 딜 > 일반 동향
-- 한 기사는 하나의 카테고리에만 배치
-{strict_block}
-기사들:
-{articles_text}
-
-다음 JSON 형식으로 응답해주세요 (JSON만 출력, 다른 텍스트 없이):
-{{
-  "classification": {{
-    "deal": {{
-      "acquisition_investment": ["기사ID", ...],
-      "exit": ["기사ID", ...],
-      "etc": ["기사ID", ...]
-    }},
-    "industry": {{
-      "environment_waste": ["기사ID", ...],
-      "construction_realestate": ["기사ID", ...],
-      "bio_healthcare": ["기사ID", ...],
-      "etc": ["기사ID", ...]
-    }},
-    "fundraising": ["기사ID", ...]
-  }},
-  "article_order": ["기사ID1", "기사ID2", ...],
-  "importance_tier": {{
-    "기사ID": 1
-  }},
-  "classification_reasoning": {{
-    "기사ID": "적용규칙 번호 + 핵심 근거 한 줄"
-  }}
-}}
-
-article_order는 Deal → Industry → Fundraising 순서로, 각 섹션 내 중요도 내림차순."""
-
-    # API key validation
+    toc = taxonomy.current()        # one table for the whole call
     if not settings.ANTHROPIC_API_KEY:
         logger.error("ANTHROPIC_API_KEY가 설정되지 않았습니다! .env 파일을 확인하세요.")
-        return _fallback_classification(articles, reason="API 키 미설정")
+        return _fallback_classification(articles, reason="API 키 미설정", toc=toc)
 
-    # Retry loop: max 3 attempts with exponential backoff
-    last_error = None
+    client = _get_async_client()
+    model = model or claude_models.active()
+    limit = max(200, settings.CLASSIFY_BODY_CHARS)
+    numbered = list(enumerate(articles, start=1))
+    id_by_n = {n: a.info.id for n, a in numbered}
+    articles_text = "\n---\n".join(
+        f"[{n}] 제목: {a.info.title}\n출처 섹션(참고용): {a.info.subcategory}\n본문:\n{a.content[:limit]}"
+        for n, a in numbered)
+
+    tail = ""
+    if strict:
+        tail += _STRICT_NOTES
+        if previous_issues:
+            tail += f"\n이전 분류에서 확인할 점:\n{previous_issues}\n"
+    tail += "\n" + _OUTPUT_SPEC
+
+    system = _cached_system(CLASSIFY_SYSTEM_PROMPT + "\n\n" + classify_rules(toc)
+                            + _watchlist(toc) + ("" if rehearsal else _learned("classify", toc)))
+    schema = _classify_schema(toc)
+    messages = [{"role": "user", "content": [
+        {"type": "text", "text": "기사들:\n" + articles_text, "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": tail},
+    ]}]
+    effort = "high" if strict else (settings.CLASSIFY_EFFORT or None)
+
+    last_error, in_pieces = None, False
     for attempt in range(3):
         try:
             if attempt > 0:
-                wait = 2 ** attempt
-                logger.info(f"Classification retry {attempt}/2, waiting {wait}s...")
-                time.sleep(wait)
+                wait = CLASSIFY_RETRY_WAIT * attempt
+                logger.info(f"Classification retry {attempt}/2, waiting {wait:g}s...")
+                await asyncio.sleep(wait)
 
-            create_kwargs = dict(
-                model=settings.CLAUDE_MODEL,
-                max_tokens=20000 if strict else 16384,
-                system=CLASSIFY_SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            if strict:
-                create_kwargs["thinking"] = {"type": "enabled", "budget_tokens": 8000}
-                logger.info("재분류: extended thinking 활성화 (budget=8000)")
+            if in_pieces:
+                sem = asyncio.Semaphore(RECOMMEND_CONCURRENCY)
 
-            try:
-                response = client.messages.create(**create_kwargs)
-            except (TypeError, anthropic.BadRequestError) as e:
-                logger.warning(f"extended thinking 미지원 — 일반 호출로 폴백: {e}")
-                create_kwargs.pop("thinking", None)
-                create_kwargs["max_tokens"] = 16384
-                response = client.messages.create(**create_kwargs)
+                async def piece(some: list) -> list:
+                    async with sem:
+                        return await _classify_some(client, model, system, some, limit, effort, schema)
 
-            text = next(
-                (b.text for b in response.content if getattr(b, "type", None) == "text"),
-                "",
-            )
-            stop_reason = response.stop_reason
-            logger.info(
-                f"LLM classification response: {len(text)} chars, "
-                f"stop_reason={stop_reason}, model={settings.CLAUDE_MODEL}"
-            )
+                items = sum(await asyncio.gather(*(
+                    piece(numbered[i:i + CLASSIFY_RETRY_SIZE])
+                    for i in range(0, len(numbered), CLASSIFY_RETRY_SIZE))), [])
+            else:
+                response = await _call_llm(
+                    client, "classify-strict" if strict else "classify", model=model,
+                    system=system, messages=messages, max_tokens=16384,
+                    effort=effort, schema=schema)
+                items = _items_of(response)
 
-            # Detect truncation
-            if stop_reason == "max_tokens":
-                logger.warning("Classification response truncated (max_tokens reached)! Retrying...")
-                last_error = "Response truncated (max_tokens)"
+            result, tiers, codes = _build_tree(items, id_by_n, toc)
+            if not codes:
+                last_error, in_pieces = "AI 응답에 분류 결과가 없습니다", True
+                logger.error(f"분류 결과 0건 — {CLASSIFY_RETRY_SIZE}건씩 나눠 다시 시도")
                 continue
 
-            json_match = _extract_json(text)
-            if not json_match:
-                logger.error(
-                    f"Failed to extract JSON from LLM response. "
-                    f"Response (first 1000): {text[:1000]}"
-                )
-                last_error = "JSON extraction failed"
-                continue
+            if len(codes) < len(articles):
+                # Ask again for just the articles the model left out: a few
+                # hundred tokens, instead of parking them under the fallback
+                # heading or paying for the whole list a second time.
+                missing = [(n, a) for n, a in numbered if a.info.id not in codes]
+                extra = await _classify_some(client, model, system, missing, limit,
+                                             effort, schema)
+                if extra:
+                    items = items + extra
+                    result, tiers, codes = _build_tree(items, id_by_n, toc)
 
-            data = json.loads(json_match)
-
-            # Log importance tiers
-            tiers = data.get("importance_tier", {})
-            if tiers:
-                tier_summary: dict[int, list[str]] = {}
-                for aid, tier in tiers.items():
-                    tier_summary.setdefault(tier, []).append(aid)
-                for t in sorted(tier_summary.keys()):
-                    logger.info(f"Tier {t}: {len(tier_summary[t])}개 기사")
-
-            # Log classification reasoning (first 5 only)
-            reasoning = data.get("classification_reasoning", {})
-            if reasoning:
-                for aid, reason in list(reasoning.items())[:5]:
-                    logger.info(f"Classification: [{aid}] → {reason}")
-                if len(reasoning) > 5:
-                    logger.info(f"  ... and {len(reasoning) - 5} more articles classified")
-
-            result = _parse_classification(data, articles)
-
-            # Validate total classified count
-            total_classified = sum(
-                len(cat.articles) + sum(
-                    len(sub.articles) + sum(len(si.articles) for si in sub.sub_items)
-                    for sub in cat.subcategories
-                )
-                for cat in result.categories
-            )
-            logger.info(f"Classification result: {total_classified} articles classified into categories")
-            if total_classified == 0:
-                logger.error(
-                    f"Classification returned 0 articles! "
-                    f"LLM response (first 500): {text[:500]}"
-                )
-                last_error = "0 articles classified from response"
-                continue
-
-            # Post-process: re-sort each category's articles by importance tier
-            if tiers:
-                _resort_by_tier(result, tiers)
-
-            # Validate: check for empty major categories
-            empty_cats = _find_empty_categories(result)
-            if empty_cats:
-                logger.warning(f"빈 카테고리 발견: {', '.join(empty_cats)}")
-
-                # On first pass (not strict), auto-retry once in strict mode
-                if not strict:
-                    logger.info("자동 재분류 시도 (strict mode)...")
-                    issues = (
-                        f"다음 카테고리가 비어있습니다: {', '.join(empty_cats)}. "
-                        f"기사를 다시 꼼꼼히 읽고 해당 카테고리에 배정할 기사가 있는지 확인하세요."
-                    )
-                    return await classify_articles(articles, strict=True, previous_issues=issues)
-
+            unplaced = [a.info.id for a in articles if a.info.id not in codes]
+            _park(result, unplaced, toc)
+            result.unclassified_count = len(unplaced)
             result.is_fallback = False
+            if unplaced:
+                logger.warning(f"Classification: {len(unplaced)}건이 응답에서 빠져 "
+                               f"'{toc.path_of(taxonomy.FALLBACK_CODE)}'로 들어갔습니다")
+            # An empty heading is normal and never "fixed": forcing one article
+            # into every heading made the model misfile on days with no such news.
+            used = len(set(codes.values()))
+            logger.info(f"분류 완료: {len(codes)}건을 {used}/{len(toc.codes)}개 항목에 배치")
+            if not rehearsal:
+                _save_eval("classify", {
+                    "model": claude_models.successor(model), "strict": strict, "body_chars": limit,
+                    "taxonomy": taxonomy.VERSION,
+                    "industries": [i.code for i in toc.industries],
+                    "articles": [{"id": a.info.id, "title": a.info.title,
+                                  "section": a.info.subcategory, "content": a.content[:limit]}
+                                 for a in articles],
+                    "placement": codes, "tiers": tiers,
+                })
             return result
 
+        except TokenBudgetExceeded:
+            raise
         except anthropic.AuthenticationError as e:
             logger.error(f"Anthropic API 인증 실패: {e}. API 키를 확인하세요.")
-            return _fallback_classification(articles, reason=f"API 인증 실패: {e}")
+            return _fallback_classification(articles, reason=f"API 인증 실패: {e}", toc=toc)
         except anthropic.RateLimitError as e:
             logger.warning(f"Rate limit hit: {e}")
             last_error = f"Rate limit: {e}"
-            continue
-        except json.JSONDecodeError as e:
-            logger.error(f"JSON parsing failed: {e}")
-            last_error = f"JSON parse error: {e}"
-            continue
         except Exception as e:
             logger.error(f"LLM classification failed (attempt {attempt}): {e}", exc_info=True)
             last_error = str(e)
-            continue
 
-    return _fallback_classification(articles, reason=last_error or "Unknown error after 3 attempts")
+    return _fallback_classification(articles, reason=last_error or "Unknown error after 3 attempts",
+                                    toc=toc)
 
 
-def _fallback_classification(articles: list[ArticleWithContent], reason: str = "") -> ClassifiedOutput:
-    """Fallback: put all articles into Deal > 기타. Record failure reason."""
+def _fallback_classification(articles: list[ArticleWithContent], reason: str = "",
+                             toc: taxonomy.Toc | None = None) -> ClassifiedOutput:
+    """Every article under the fallback heading, with the reason recorded."""
+    toc = toc or taxonomy.current()
     all_ids = [a.info.id for a in articles]
     logger.warning(f"Using FALLBACK classification for {len(all_ids)} articles. Reason: {reason}")
-
-    return ClassifiedOutput(
-        article_order=all_ids,
-        is_fallback=True,
-        fallback_reason=reason,
-        categories=[
-            ClassificationCategory(
-                name="Deal",
-                subcategories=[
-                    ClassificationSubcategory(name="경영권 인수 및 매각, 투자 유치"),
-                    ClassificationSubcategory(name="투자회수"),
-                    ClassificationSubcategory(
-                        name="기타",
-                        articles=all_ids,
-                    ),
-                ],
-            ),
-            ClassificationCategory(
-                name="Industry",
-                subcategories=[
-                    ClassificationSubcategory(
-                        name="E&F 포트폴리오 관련 산업 업계 동향",
-                        sub_items=[
-                            ClassificationSubItem(name="환경/폐기물"),
-                            ClassificationSubItem(name="건설/부동산"),
-                            ClassificationSubItem(name="바이오/헬스케어"),
-                        ],
-                    ),
-                    ClassificationSubcategory(name="기타 주요 산업 관련 업계 동향"),
-                ],
-            ),
-            ClassificationCategory(name="Fundraising, LP 이슈 및 GP 선정"),
-        ],
-    )
-
-
-def _resort_by_tier(result: ClassifiedOutput, tiers: dict) -> None:
-    """Re-sort article lists within each category by importance tier.
-
-    Ascending tier number = more important first.
-    Safety net: even if the LLM returned articles in the wrong order,
-    we enforce Tier 1 before Tier 2 before Tier 3 etc.
-    """
-    def sort_key(aid: str) -> int:
-        return int(tiers.get(aid, 9))  # unknown → last
-
-    for cat in result.categories:
-        if cat.articles:
-            cat.articles.sort(key=sort_key)
-        for sub in cat.subcategories:
-            if sub.articles:
-                sub.articles.sort(key=sort_key)
-            for si in sub.sub_items:
-                if si.articles:
-                    si.articles.sort(key=sort_key)
-
-    # Also re-sort article_order: group by category order (Deal→Industry→Fundraising),
-    # then within each group sort by tier
-    if result.article_order:
-        cat_order: dict[str, int] = {}
-        pos = 0
-        for cat in result.categories:
-            for aid in cat.articles:
-                cat_order[aid] = pos
-            for sub in cat.subcategories:
-                for aid in sub.articles:
-                    cat_order[aid] = pos
-                for si in sub.sub_items:
-                    for aid in si.articles:
-                        cat_order[aid] = pos
-            pos += 1
-
-        result.article_order.sort(key=lambda aid: (cat_order.get(aid, 99), sort_key(aid)))
-
-
-def _find_empty_categories(result: ClassifiedOutput) -> list[str]:
-    """Find major subcategories that have zero articles assigned."""
-    empty = []
-    for cat in result.categories:
-        if cat.subcategories:
-            for sub in cat.subcategories:
-                if sub.sub_items:
-                    # Parent sub has sub_items — skip direct article check
-                    pass
-                else:
-                    if not sub.articles:
-                        empty.append(f"{cat.name} > {sub.name}")
-        else:
-            if not cat.articles:
-                empty.append(cat.name)
-    return empty
-
-
-def _parse_classification(data: dict, articles: list[ArticleWithContent]) -> ClassifiedOutput:
-    """Parse the LLM classification response into structured output."""
-    import re as _re
-
-    cls = data.get("classification", {})
-    article_order = data.get("article_order", [])
-
-    # Build valid ID set and digit-based reverse mapping for fuzzy matching
-    valid_ids = {a.info.id for a in articles}
-    id_by_digits: dict[str, str] = {}
-    for a in articles:
-        digits = _re.sub(r'[^0-9a-fA-F]', '', a.info.id)
-        if digits:
-            id_by_digits[digits] = a.info.id
-
-    def normalize_ids(raw_ids: list) -> list[str]:
-        """Normalize LLM-returned ID list to match actual article IDs."""
-        if not isinstance(raw_ids, list):
-            return []
-        result: list[str] = []
-        for rid in raw_ids:
-            rid_str = str(rid).strip().strip('"').strip("'")
-            # 1) Exact match
-            if rid_str in valid_ids:
-                result.append(rid_str)
-                continue
-            # 2) Strip brackets [123] → 123
-            cleaned = rid_str.strip('[]').strip()
-            if cleaned in valid_ids:
-                result.append(cleaned)
-                continue
-            # 3) Digits/hex only match
-            digits = _re.sub(r'[^0-9a-fA-F]', '', rid_str)
-            if digits and digits in id_by_digits:
-                result.append(id_by_digits[digits])
-                continue
-            # 4) Substring match
-            found = False
-            for vid in valid_ids:
-                if vid in rid_str or rid_str in vid:
-                    result.append(vid)
-                    found = True
-                    break
-            if not found:
-                logger.warning(f"Classification: unmatched article ID '{rid_str}' (original: '{rid}')")
-        return result
-
-    deal = cls.get("deal", {})
-    industry = cls.get("industry", {})
-    fundraising = cls.get("fundraising", [])
-
-    categories = [
-        ClassificationCategory(
-            name="Deal",
-            subcategories=[
-                ClassificationSubcategory(
-                    name="경영권 인수 및 매각, 투자 유치",
-                    articles=normalize_ids(deal.get("acquisition_investment", [])),
-                ),
-                ClassificationSubcategory(
-                    name="투자회수",
-                    articles=normalize_ids(deal.get("exit", [])),
-                ),
-                ClassificationSubcategory(
-                    name="기타",
-                    articles=normalize_ids(deal.get("etc", [])),
-                ),
-            ],
-        ),
-        ClassificationCategory(
-            name="Industry",
-            subcategories=[
-                ClassificationSubcategory(
-                    name="E&F 포트폴리오 관련 산업 업계 동향",
-                    sub_items=[
-                        ClassificationSubItem(
-                            name="환경/폐기물",
-                            articles=normalize_ids(industry.get("environment_waste", [])),
-                        ),
-                        ClassificationSubItem(
-                            name="건설/부동산",
-                            articles=normalize_ids(industry.get("construction_realestate", [])),
-                        ),
-                        ClassificationSubItem(
-                            name="바이오/헬스케어",
-                            articles=normalize_ids(industry.get("bio_healthcare", [])),
-                        ),
-                    ],
-                ),
-                ClassificationSubcategory(
-                    name="기타 주요 산업 관련 업계 동향",
-                    articles=normalize_ids(industry.get("etc", [])),
-                ),
-            ],
-        ),
-        ClassificationCategory(
-            name="Fundraising, LP 이슈 및 GP 선정",
-            articles=normalize_ids(fundraising if isinstance(fundraising, list) else []),
-        ),
-    ]
-
-    # Ensure all article IDs are in article_order
-    all_ids = {a.info.id for a in articles}
-    ordered_ids = normalize_ids(article_order)
-    missing = all_ids - set(ordered_ids)
-    ordered_ids.extend(missing)
-
-    # Add unclassified articles to Deal > 기타
-    classified_ids: set[str] = set()
-    for cat in categories:
-        classified_ids.update(cat.articles)
-        for sub in cat.subcategories:
-            classified_ids.update(sub.articles)
-            for si in sub.sub_items:
-                classified_ids.update(si.articles)
-
-    unclassified = all_ids - classified_ids
-    if unclassified:
-        logger.warning(f"Classification: {len(unclassified)} articles not classified, adding to Deal > 기타")
-        if categories and categories[0].subcategories:
-            etc_sub = categories[0].subcategories[-1]  # "기타"
-            etc_sub.articles.extend(list(unclassified))
-
-    return ClassifiedOutput(categories=categories, article_order=ordered_ids)
+    result = ClassifiedOutput(categories=toc.empty_tree(), is_fallback=True,
+                              fallback_reason=reason)
+    _park(result, all_ids, toc)
+    return result
 
 
 def _extract_json(text: str) -> str | None:

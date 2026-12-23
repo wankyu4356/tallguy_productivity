@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html as _html
 import re
 import time
-from datetime import datetime
+import urllib.error
+import urllib.request
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 KST = ZoneInfo("Asia/Seoul")
@@ -15,12 +20,18 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import (
     TimeoutException,
     NoSuchElementException,
+    NoSuchWindowException,
+    InvalidSessionIdException,
     ElementNotInteractableException,
+    UnexpectedAlertPresentException,
 )
 
 from app.config import settings
 from app.models.schemas import ArticleInfo
-from app.services.browser import SeleniumContext
+from app.services.browser import (
+    SeleniumContext, grant_thebell_permissions, permission_requests,
+)
+from app.services import sections  # which thebell lists a run reads
 from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -29,20 +40,144 @@ THEBELL_BASE = "https://www.thebell.co.kr"
 THEBELL_LOGIN_URL = f"{THEBELL_BASE}/LoginCert/Login.asp"
 THEBELL_LOGIN_PROC_URL = f"{THEBELL_BASE}/LoginCert/LoginProc.asp"
 
-# Target sections: (display_label, section_code)
-# URL pattern: /front/NewsList.asp?Code={code}
-# Code mapping: 01xx=Deal, 02xx=Finance, 03xx=Invest, 04xx=Industry
-SECTION_CODES = [
-    ("Deal",                "0100"),  # Deal 전체
-    ("Finance",             "0200"),  # Finance 전체
-    ("Invest",              "0300"),  # Invest 전체
-    ("Industry - 헬스바이오",  "0406"),
-    ("Industry - 건설부동산",  "0407"),
-    ("Industry - 중소기업",    "0408"),
-]
 
+# Pages read per section before giving up. 20 was enough for one day but cut a
+# catch-up run (several missed days) short without saying so.
+MAX_PAGES_PER_SECTION = 60
 
 LOGIN_TIMEOUT = 300  # 5 minutes max wait for manual login
+
+# How long to stay on the page after submitting credentials, so a device
+# approval prompt can be answered. Generous — the user may have to reach for
+# a phone — but well short of the manual-login ceiling.
+DEVICE_AUTH_TIMEOUT = 180
+
+# --- Detail-page fetch over HTTP -------------------------------------------
+# The publish date and the summary both sit in the article HTML (a
+# <span class="date"> and the description meta tag), so they don't need a
+# rendered page. Fetching them directly, a few at a time, replaces one full
+# browser navigation per article.
+DETAIL_HTTP_WORKERS = 4
+DETAIL_HTTP_TIMEOUT = 15
+DETAIL_HTTP_RETRIES = 3
+
+# Only a fallback: requests normally carry the browser's own User-Agent, so the
+# cookies are never presented by a client that looks different from the one
+# that logged in (the version here used to be frozen at 131).
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+       "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0")
+
+
+def _browser_ua(driver) -> str:
+    try:
+        ua = driver.execute_script("return navigator.userAgent") or ""
+    except Exception:
+        ua = ""
+    return ua.replace("Headless", "") or _UA
+
+_DETAIL_DATE_RE = re.compile(
+    r'<span[^>]*class="[^"]*\bdate\b[^"]*"[^>]*>\s*'
+    r'(\d{4}[-.]\d{1,2}[-.]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?)',
+    re.I,
+)
+_DETAIL_DESC_RE = re.compile(
+    r'<meta[^>]+(?:property|name)=["\'](?:og:description|description)["\'][^>]*'
+    r'content=["\'](.*?)["\']',
+    re.I | re.S,
+)
+
+
+def _decode_page(raw: bytes) -> str:
+    """thebell serves UTF-8 today but has historically served EUC-KR."""
+    for enc in ("utf-8", "euc-kr", "cp949"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace")
+
+
+def _cookie_header(driver) -> str:
+    """Carry the browser's session into the HTTP fetches."""
+    try:
+        return "; ".join(
+            f"{c['name']}={c['value']}" for c in driver.get_cookies()
+            if c.get("name") and c.get("value") is not None
+        )
+    except Exception:
+        return ""
+
+
+def _http_get(url: str, cookie: str, ua: str = "") -> str | None:
+    headers = {"User-Agent": ua or _UA, "Accept-Language": "ko-KR,ko;q=0.9",
+               "Referer": THEBELL_BASE + "/"}
+    if cookie:
+        headers["Cookie"] = cookie
+    last: Exception | None = None
+    for attempt in range(DETAIL_HTTP_RETRIES):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=DETAIL_HTTP_TIMEOUT) as resp:
+                return _decode_page(resp.read())
+        except Exception as e:      # connection resets are common under load
+            last = e
+            time.sleep(0.4 * (attempt + 1))
+    logger.debug(f"상세 HTTP 실패 | url={url} | {type(last).__name__}: {str(last)[:120]}")
+    return None
+
+
+def _extract_detail(page: str) -> tuple[str | None, str | None]:
+    """Pull (date_text, summary) out of an article page's HTML."""
+    date_text = None
+    m = _DETAIL_DATE_RE.search(page)
+    if m:
+        date_text = m.group(1)
+    else:
+        m = re.search(r'(\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}\s+\d{1,2}:\d{2})', page)
+        if m:
+            date_text = m.group(1)
+
+    summary = None
+    m = _DETAIL_DESC_RE.search(page)
+    if m:
+        text = _html.unescape(m.group(1))
+        text = re.sub(r"\s+", " ", text).strip()
+        if len(text) >= 20:
+            summary = text[:200]
+    return date_text, summary
+
+
+def _fetch_details_over_http(driver, targets: list[ArticleInfo]) -> list[ArticleInfo]:
+    """Resolve date/summary for as many targets as possible without the browser.
+
+    Returns the articles still unresolved, for the caller to retry in the
+    browser — so a blocked or changed page costs accuracy nothing.
+    """
+    if not targets:
+        return []
+    cookie = _cookie_header(driver)
+    ua = _browser_ua(driver)
+
+    def work(a: ArticleInfo) -> ArticleInfo | None:
+        page = _http_get(a.url, cookie, ua)
+        if not page:
+            return a
+        date_text, summary = _extract_detail(page)
+        if date_text and not a.published_at:
+            parsed = _parse_datetime(date_text)
+            if parsed:
+                a.published_at = parsed
+        if summary and not a.summary:
+            a.summary = summary
+        still_missing = (not a.published_at) or (not a.summary)
+        return a if still_missing else None
+
+    with ThreadPoolExecutor(max_workers=DETAIL_HTTP_WORKERS) as pool:
+        results = list(pool.map(work, targets))
+    return [a for a in results if a is not None]
+
+
+
 
 # Login URL candidates ordered by likelihood (based on MHTML analysis)
 _LOGIN_URLS = [
@@ -53,10 +188,434 @@ _LOGIN_URLS = [
 
 
 
+# --- thebell's PC binding ----------------------------------------------------
+# Worked out from thebell's login page, its legacy login script and a
+# disassembly of the agent's request handler:
+#
+#   * thebellCertSetup.exe installs the Windows service "thebellCertification"
+#     (auto-start, LocalSystem) — thebellCert.exe, an HTTP server on port 9999:
+#       /INSTALL     -> "INSTALLED"
+#       /GETCERTKEY  -> the file ejqpffhrmdls.tbl beside the exe, or "NOFOUND"
+#       /SETCERTKEY  -> mints a key (YYYYMMDDhhnnss + 7 random digits + "C"),
+#                       saves it, returns it. No public page calls it;
+#                       presumably a page served after login does.
+#   * That key *is* the PC: a random token in a file, not a hardware
+#     fingerprint. thebell's server keeps each account's registered keys
+#     ("PC 초기화" by phone, 02-724-4104); the legacy 2013 login script's
+#     messages put the limit at 1 PC for Basic members, 2 otherwise.
+#   * The login page: DtaLoginCheck.asp(id) answers "01" (exempt account:
+#     LoginProcEx.asp, empty pseq), "02" (GET /INSTALL then /GETCERTKEY from
+#     the browser, pseq = key, submit LoginProc.asp) or "03" (unknown id).
+#     If the browser's /INSTALL request fails, the page opens its "로그인에
+#     문제가 발생했습니다" dialog — before thebell's server sees anything.
+#
+# "thebell Launcher" (thebellLoginSetup.exe) is a different, older product;
+# it is not what the login page talks to.
+CERT_AGENT_BASE = "http://127.0.0.1:9999"
+CERT_AGENT_SERVICE = "thebellCertification"
+CERT_AGENT_INSTALLER = "thebellCertSetup.exe"
+CERT_AGENT_TIMEOUT = 4
+CERT_AGENT_NO_KEY = "NOFOUND"   # the agent's reply on a PC never registered
+
+
+def _cert_agent_get(path: str, raw: bool = False) -> str | None:
+    """Ask the local cert agent. None means nothing answered.
+
+    `raw` keeps the reply byte-for-byte: what the page would have put into
+    pseq. Trimmed is fine for comparisons, not for handing the key on.
+    """
+    try:
+        req = urllib.request.Request(
+            f"{CERT_AGENT_BASE}{path}",
+            headers={"User-Agent": _UA, "Origin": THEBELL_BASE,
+                     "Referer": THEBELL_BASE + "/"},
+        )
+        with urllib.request.urlopen(req, timeout=CERT_AGENT_TIMEOUT) as resp:
+            body = resp.read().decode("utf-8", "replace")
+            return body if raw else body.strip()
+    except Exception as e:
+        logger.debug(f"[보안프로그램] {path} 실패 | {type(e).__name__}: {str(e)[:120]}")
+        return None
+
+
+def cert_agent_running() -> bool:
+    """True when the security program's service answers on this PC."""
+    return _cert_agent_get("/INSTALL") == "INSTALLED"
+
+
+def cert_agent_key() -> str | None:
+    """This PC's key as the agent reports it ("NOFOUND" if never registered),
+    or None if the agent didn't answer."""
+    key = (_cert_agent_get("/GETCERTKEY") or "").strip()
+    return key or None
+
+
+# The page probes the agent on load from the browser: its label starts as
+# "※ 보안프로그램이 미설치되어 있습니다." (red) and becomes "※ 보안프로그램이
+# 설치되어 있습니다." (blue) only if that browser request succeeded. Note the
+# red text contains the blue text as a substring, hence the 미설치 check.
+_AGENT_LABEL_JS = (
+    "var e = document.querySelector('#login_form .CERTTEXT');"
+    "return e ? e.textContent : null;"
+)
+
+
+def _browser_reaches_agent(driver, timeout: float = 4.0) -> bool:
+    """Did this browser's own request to the agent succeed?"""
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            label = driver.execute_script(_AGENT_LABEL_JS) or ""
+        except Exception:
+            label = ""
+        if "설치되어 있습니다" in label and "미설치" not in label:
+            return True
+        time.sleep(0.25)
+    return False
+
+
+# Runs thebell's own CheckLoginException(): DtaLoginCheck.asp, the 01/02/03
+# branching, the id cookie, the form action — all the site's code. When
+# `replies` is given, only the page's requests to the agent are answered with
+# those strings (what the agent itself returned to us) instead of going out
+# through a browser that can't reach it. Nothing else is touched.
+_SITE_LOGIN_JS = r"""
+var id = arguments[0], pw = arguments[1], replies = arguments[2];
+var form = document.querySelector("form[name='login_form']");
+if (!form || !window.jQuery || typeof window.CheckLoginException !== 'function')
+  return 'no-login-page';
+form.querySelector("input[name='id']").value = id;
+form.querySelector("input[name='pw']").value = pw;
+if (replies) {
+  var AGENT = 'http://127.0.0.1:9999', real = jQuery.ajax;
+  jQuery.ajax = function (opts) {
+    var url = (opts && typeof opts === 'object') ? (opts.url || '') : String(opts || '');
+    if (url.indexOf(AGENT) !== 0) return real.apply(this, arguments);
+    var body = replies[url.slice(AGENT.length)];
+    setTimeout(function () {
+      if (typeof body === 'string') { if (opts.success) opts.success(body, 'success'); }
+      else if (opts.error) { opts.error({status: 0, responseText: ''}, 'error', ''); }
+    }, 0);
+  };
+}
+window.CheckLoginException();
+return 'ok';
+"""
+
+
+def _take_alert(driver) -> str | None:
+    """Read and close a pending alert(). thebell reports most login failures
+    this way ("아이디를 정확히…", "PC지정은 2대까지만…"), and an unread alert
+    otherwise vanishes into a WebDriver exception."""
+    try:
+        alert = driver.switch_to.alert
+        text = (alert.text or "").strip()
+        alert.accept()
+        return text or None
+    except Exception:
+        return None
+
+
+def _run_site_login(
+    driver, user_id: str, password: str, replies: dict | None = None,
+) -> tuple[bool, str | None]:
+    """Start thebell's own login. Returns (started, alert_text)."""
+    try:
+        result = driver.execute_script(_SITE_LOGIN_JS, user_id, password, replies)
+    except UnexpectedAlertPresentException as e:
+        # CheckLoginException() alerted synchronously (e.g. unknown id).
+        return True, (getattr(e, "alert_text", None) or _take_alert(driver))
+    except Exception as e:
+        alert = _take_alert(driver)
+        if alert:
+            return True, alert
+        logger.warning(f"[로그인] 사이트 로그인 실행 실패 | {type(e).__name__}: {str(e)[:150]}")
+        return False, None
+    # An alert raised inside the script doesn't always surface as an exception:
+    # Edge's driver can return null with the dialog still open. Check first —
+    # anything else we send would dismiss it and lose the message.
+    alert = _take_alert(driver)
+    if result != "ok" and not alert:
+        logger.info(f"[로그인] 더벨 로그인 함수를 찾지 못함 | result={result}")
+        return False, None
+    return True, alert
+
+
+# Alerts that end the attempt: wrong id/password, the account's PC limit
+# ("PC지정은 2대까지만", "다른PC에서 접속" — fixed by calling 02-724-4104),
+# or an unpaid subscription. Waiting won't change any of them.
+_FINAL_ALERT_WORDS = ("아이디", "패스워드", "비밀번호", "일치",
+                      "PC지정", "다른PC", "다른 PC", "PC등록", "결제")
+
+
+# --- Waiting out the login ----------------------------------------------------
+# The browser's 차단/허용 bar for reaching the agent is browser chrome — nothing
+# here can see or click it — so it is pre-answered at driver creation
+# (browser.grant_thebell_permissions). What remains below covers in-page
+# confirmations, popup windows, alerts, and the rule that we never navigate
+# while the user may be answering something: an earlier version loaded the
+# main page right after submitting, discarding whatever was on screen.
+
+_DEVICE_PROMPT_WORDS = (
+    "기기", "단말", "디바이스", "device",
+    "이 pc", "이 컴퓨터", "등록하시겠", "허용하시겠",
+    "인증번호", "본인확인", "기기인증", "기기 인증",
+)
+_DEVICE_ALLOW_WORDS = ("허용", "확인", "등록", "예", "동의")
+
+
+# thebell's own failure dialog, the one that says
+#   "로그인에 문제가 발생했습니다 / 아래 두 가지 장애요인을 확인해주세요"
+# and then names (1) 권한설정 문제 and (2) 보안프로그램 설치 문제. It is page
+# content, so unlike the browser's permission bar this one can be read — and
+# it tells the user exactly which of the two is wrong instead of leaving them
+# with a five-minute timeout.
+_LOGIN_BLOCKED_MARKERS = ("로그인에 문제가 발생했습니다", "장애요인을 확인")
+_PERMISSION_CAUSE = "권한설정"
+_SECURITY_CAUSE = "보안프로그램"
+
+
+def _login_blocked_notice(driver) -> str | None:
+    """Return advice if thebell is showing its login-blocked dialog."""
+    try:
+        text = driver.execute_script(
+            "return (document.body ? document.body.innerText : '').slice(0, 6000);"
+        ) or ""
+    except Exception:
+        return None
+    if not any(m in text for m in _LOGIN_BLOCKED_MARKERS):
+        return None
+
+    # The dialog means the *browser's* request to the agent failed. Asking the
+    # agent directly tells us which side is at fault.
+    if cert_agent_running():
+        return (
+            "⚠ 브라우저가 더벨 보안프로그램에 접근하지 못했습니다 (로컬 네트워크 권한). "
+            "보안프로그램 자체는 실행 중입니다. [확인]을 누르고 다시 시도해 주세요."
+        )
+    return (
+        f"⚠ 더벨 보안프로그램({CERT_AGENT_INSTALLER})이 실행되고 있지 않습니다 "
+        f"({CERT_AGENT_BASE} 응답 없음). 설치했다면 Windows 서비스 "
+        f"'{CERT_AGENT_SERVICE}'가 실행 중인지 확인한 뒤 다시 시도해 주세요."
+    )
+
+
+def _window_handles(driver) -> list[str]:
+    try:
+        return list(driver.window_handles)
+    except Exception:
+        return []
+
+
+def _ensure_live_window(driver) -> None:
+    """Point the driver at a window that still exists.
+
+    If the device-approval popup is closed while the driver is focused on it,
+    every subsequent call raises NoSuchWindowException and the wait loop spins
+    until it times out. Switching back to a surviving handle recovers instead.
+    """
+    if _alive(driver):
+        return
+    for handle in _window_handles(driver):
+        try:
+            driver.switch_to.window(handle)
+        except Exception:
+            continue
+        if _alive(driver):
+            logger.info(f"[브라우저] 닫힌 창에서 복구 | handle={handle[:12]}")
+            return
+
+
+# What WebDriver says when the window, or the whole browser, is no longer there.
+_GONE_WORDS = (
+    "no such window", "target window already closed", "web view not found",
+    "invalid session id", "session deleted", "disconnected", "not connected to devtools",
+    "chrome not reachable", "browser has closed", "max retries exceeded",
+    "connection refused", "failed to establish a new connection",
+)
+
+
+def window_gone(exc: BaseException) -> bool:
+    """Did this error come from the window (or the browser) going away?
+
+    Those are worth recovering from; anything else is a page problem.
+    """
+    if isinstance(exc, (NoSuchWindowException, InvalidSessionIdException)):
+        return True
+    msg = str(exc).lower()
+    return any(w in msg for w in _GONE_WORDS)
+
+
+def _alive(driver) -> bool:
+    """Does the focused window answer? Right after a tab is closed, EdgeDriver
+    can hand back no URL at all instead of an error — that is not alive either."""
+    try:
+        return bool(driver.current_url)
+    except Exception:
+        return False
+
+
+def recover_window(driver) -> bool:
+    """Point the driver at a working window after its own was closed.
+
+    Another open window is used first, then a new tab in the same browser —
+    the login lives in the profile's cookies, so either carries on. False
+    means the browser itself is gone.
+    """
+    if _alive(driver):
+        return True
+    _ensure_live_window(driver)
+    try:
+        url = (driver.current_url or "").lower()
+    except Exception:
+        url = None      # nothing left to switch to — a new tab may still open
+    if url is not None and "thebell" in url:
+        return True
+    # What survived is Edge's own (a hidden new-tab prerender, about:blank):
+    # work in a proper tab instead.
+    try:
+        driver.switch_to.new_window("tab")
+        if _alive(driver):
+            logger.info("[브라우저] 닫힌 창 대신 새 탭을 열었습니다")
+            return True
+    except Exception:
+        pass
+    return url is not None and _alive(driver)
+
+
+def _looks_like_device_prompt(driver) -> bool:
+    """Is a device-approval prompt showing in the current window?"""
+    try:
+        text = driver.execute_script(
+            "return (document.body ? document.body.innerText : '').slice(0, 4000);"
+        ) or ""
+    except Exception:
+        return False
+    low = text.lower()
+    if not any(w in low for w in _DEVICE_PROMPT_WORDS):
+        return False
+    return any(w in text for w in _DEVICE_ALLOW_WORDS)
+
+
+def _device_prompt_window(driver, main_handle: str) -> str | None:
+    """Return the handle of a window showing a device prompt, if any.
+
+    Checks popups first — that's where thebell puts it — and leaves the driver
+    focused wherever it found one so the user's click lands on a live window.
+    """
+    handles = _window_handles(driver)
+    ordered = [h for h in handles if h != main_handle] + \
+              ([main_handle] if main_handle in handles else [])
+    for handle in ordered:
+        try:
+            driver.switch_to.window(handle)
+        except Exception:
+            continue
+        if _looks_like_device_prompt(driver):
+            return handle
+    # nothing found — go back to where we started
+    if main_handle in handles:
+        try:
+            driver.switch_to.window(main_handle)
+        except Exception:
+            pass
+    return None
+
+
+def _wait_for_login(
+    driver,
+    timeout: float,
+    on_progress: callable | None = None,
+    stage: str = "[로그인:대기]",
+) -> bool:
+    """Poll for a completed login without touching navigation.
+
+    The browser belongs to the user for the duration: they may be typing
+    credentials, answering the device prompt, or clicking through an
+    interstitial. Any driver.get() here would undo that.
+    """
+    t0 = time.time()
+    main_handle = None
+    for h in _window_handles(driver):
+        main_handle = h
+        break
+    known_handles = set(_window_handles(driver))
+    announced_device = False
+    announced_blocked = False
+    checks = 0
+
+    seen_permission_asks: set[str] = set()
+
+    while time.time() - t0 < timeout:
+        # First, before any other command: a pending alert is dismissed by
+        # whichever WebDriver call comes next, and its message lost with it.
+        alert_text = _take_alert(driver)
+        if alert_text:
+            logger.warning(f"{stage} 더벨 알림: {alert_text}")
+            if on_progress:
+                on_progress(f"⚠ 더벨: {alert_text}")
+            if any(w in alert_text for w in _FINAL_ALERT_WORDS):
+                return False
+
+        _ensure_live_window(driver)
+        checks += 1
+
+        # If the page asks for a permission we didn't pre-grant, the browser
+        # will park a 차단/허용 bar that no code can reach. Name it in the log
+        # so it can be added to the granted set.
+        for ask in permission_requests(driver):
+            if ask not in seen_permission_asks:
+                seen_permission_asks.add(ask)
+                logger.info(f"{stage} 페이지가 요청한 권한: {ask}")
+
+        if _check_logged_in(driver, quiet=True):
+            logger.info(f"{stage} 성공 | elapsed={time.time()-t0:.1f}s | checks={checks}")
+            return True
+
+        # thebell says outright when it has blocked the login — relay that
+        # rather than sitting here until the timeout.
+        if not announced_blocked:
+            notice = _login_blocked_notice(driver)
+            if notice:
+                announced_blocked = True
+                logger.warning(f"{stage} {notice}")
+                if on_progress:
+                    on_progress(notice)
+
+        # A new window is almost always the device-approval popup.
+        handles = set(_window_handles(driver))
+        if handles - known_handles:
+            logger.info(f"{stage} 새 창 감지 | {len(handles - known_handles)}개")
+            known_handles = handles
+
+        if not announced_device:
+            found = _device_prompt_window(driver, main_handle or "")
+            if found:
+                announced_device = True
+                logger.info(f"{stage} 기기 인증 창 감지 | handle={found[:12]}")
+                if on_progress:
+                    on_progress("브라우저에 뜬 기기 인증 창에서 [허용]을 눌러 주세요.")
+
+        time.sleep(1)
+
+    logger.warning(f"{stage} 타임아웃 ({timeout:.0f}초) | checks={checks}")
+    return False
+
+
+# "404" only counts on its own: inside a longer number or a hash it is not an
+# error code (Code=0404 is the 운송 list; article keys and asset hashes too).
+_STATUS_404 = re.compile(r"(?<![0-9a-z])404(?![0-9a-z])")
+
+
 def _is_error_page(driver) -> bool:
-    """Check whether the current page is a 404 or error page."""
+    """Check whether the current page is a 404 or error page.
+
+    The URL's query string is not looked at: it holds the list code, and the
+    운송 list (Code=0404) used to count as a 404 page every time.
+    """
     page_text = driver.page_source[:3000].lower()
     current_url = driver.current_url.lower()
+    url_path = urllib.parse.urlsplit(current_url).path
 
     title = driver.title.lower() if driver.title else ""
 
@@ -66,15 +625,18 @@ def _is_error_page(driver) -> bool:
         "페이지를 찾을 수",
         "존재하지 않는 페이지",
         "요청하신 페이지",
-        "404",
         "not found",
         "page not found",
         "error page",
     ]
 
     for indicator in error_indicators:
-        if indicator in page_text or indicator in title or indicator in current_url:
+        if indicator in page_text or indicator in title or indicator in url_path:
             logger.warning(f"에러 페이지 감지 | url={current_url} | title={driver.title} | match='{indicator}'")
+            return True
+    for where, text in (("page", page_text), ("title", title), ("url", url_path)):
+        if _STATUS_404.search(text):
+            logger.warning(f"에러 페이지 감지 | url={current_url} | title={driver.title} | match='404' in {where}")
             return True
 
     try:
@@ -88,16 +650,25 @@ def _is_error_page(driver) -> bool:
     return False
 
 
-def _check_logged_in(driver) -> bool:
+def _check_logged_in(driver, quiet: bool = False) -> bool:
     """Check if the user is currently logged in.
 
     Strategy (in order):
     1. Check cookies for session tokens (most reliable)
     2. Check for visible logout/mypage elements
     3. Check body text for '로그아웃'
+
+    `quiet` suppresses the per-call logging — the wait loop calls this once a
+    second and would otherwise bury the log in "로그인 안됨" lines.
     """
-    current_url = driver.current_url
-    title = driver.title or "(no title)"
+    try:
+        _ensure_live_window(driver)
+        current_url = driver.current_url
+        title = driver.title or "(no title)"
+    except Exception as e:
+        if not quiet:
+            logger.debug(f"로그인 확인 불가 (창 상태) | {type(e).__name__}: {str(e)[:120]}")
+        return False
 
     # 1) Cookie-based check — only login-specific cookies, NOT generic session cookies
     # ASPSESSIONID is created for ALL visitors, so it must NOT be used here
@@ -161,7 +732,8 @@ def _check_logged_in(driver) -> bool:
     except Exception:
         pass
 
-    logger.info(f"로그인 안됨 | url={current_url} | title={title}")
+    if not quiet:
+        logger.info(f"로그인 안됨 | url={current_url} | title={title}")
     return False
 
 
@@ -320,14 +892,43 @@ def _load_login_page(driver) -> bool:
     return False
 
 
-def _auto_login_sync(driver) -> bool:
+# How the last login got through, for unattended runs to report:
+#   path: "site"   — the browser reached the security program itself (normal)
+#         "relay"  — the app passed the program's reply to the page (fallback:
+#                    works, but means the browser permission is not holding)
+#         "manual" — a person finished the login
+#   notice: the last message thebell or the app gave when it did not work
+last_login: dict = {"path": "", "notice": "", "final": False}
+
+# What this app relies on in thebell's login page. If any of these disappears
+# the site changed its login, and it is better to learn that from a morning
+# alert than from a failed run.
+LOGIN_CONTRACT = (
+    "CheckLoginException", "DtaLoginCheck.asp", "LoginProc.asp",
+    "127.0.0.1:9999/INSTALL", "127.0.0.1:9999/GETCERTKEY",
+    'name="pseq"', 'name="id"', 'name="pw"', "CERTTEXT",
+)
+
+
+def check_login_contract() -> list[str]:
+    """Names from LOGIN_CONTRACT missing in the live login page ([] = unchanged).
+
+    A plain page load — nothing is submitted. Raises OSError when the page
+    cannot be fetched at all.
+    """
+    page = _http_get(THEBELL_LOGIN_URL, "")
+    if not page:
+        raise OSError("더벨 로그인 페이지를 불러오지 못했습니다")
+    return [m for m in LOGIN_CONTRACT if m not in page]
+
+
+def _auto_login_sync(driver, on_progress: callable | None = None) -> bool:
     """Attempt automatic login using configured credentials.
 
-    Strategy:
-    1. Load login page
-    2. Fill in ID/PW from config
-    3. Click login button
-    4. Verify login success via cookies / page state
+    Submits the form and then *waits in place*. thebell may answer the
+    submission with a device-approval prompt; navigating anywhere at this
+    point destroys it, which is what used to turn a perfectly good login into
+    a failure and a bounce back to the login page.
     """
     stage = "[로그인:자동]"
     t0 = time.time()
@@ -338,130 +939,221 @@ def _auto_login_sync(driver) -> bool:
         logger.info(f"{stage} 자격증명 미설정 — 수동 로그인으로 전환")
         return False
 
+    def tell(msg: str) -> None:
+        logger.warning(f"{stage} {msg}")
+        last_login["notice"] = msg
+        if on_progress:
+            on_progress(msg)
+
+    last_login.update(path="", notice="", final=False)
     logger.info(f"{stage} 시작 | user_id={user_id[:3]}***")
     _load_login_page(driver)
 
-    # Wait for login form to be ready
-    time.sleep(1)
+    # Which way can the device check go? A key file uploaded on the setup page
+    # wins: the page's two questions to the security program are answered
+    # with it — what the program itself would reply from that same file — so
+    # the program need not be installed here. Otherwise the page has already
+    # asked the agent from this browser; its label says whether that worked.
+    replies = None
+    stored_key = (settings.THEBELL_DEVICE_KEY or "").strip()
+    if stored_key:
+        from app.services import device_key
+        # Byte for byte what the program serves from that file — its leading
+        # Chr(1) included, as the page would have received it.
+        replies = {"/INSTALL": "INSTALLED", "/GETCERTKEY": device_key.served(stored_key)}
+        last_login["path"] = "file"
+        logger.info(f"{stage} 등록한 기기 인증 파일로 진행 (인증키 {len(device_key.key_of(stored_key))}자)")
+    elif _browser_reaches_agent(driver):
+        last_login["path"] = "site"
+        logger.info(f"{stage} 브라우저 → 보안프로그램 연결 확인 — 더벨 로그인 그대로 진행")
+    else:
+        # The browser couldn't. Find out whether the agent is there at all.
+        if not cert_agent_running():
+            tell(f"⚠ 더벨 보안프로그램({CERT_AGENT_INSTALLER})이 실행되고 있지 않습니다 "
+                 f"({CERT_AGENT_BASE} 응답 없음). 설치했다면 Windows 서비스 "
+                 f"'{CERT_AGENT_SERVICE}'가 실행 중인지 확인해 주세요.")
+            return False
+        raw_key = _cert_agent_get("/GETCERTKEY", raw=True)
+        key = (raw_key or "").strip()
+        if not key:
+            tell("⚠ 보안프로그램이 기기 인증키를 돌려주지 않았습니다. 브라우저에서 직접 로그인해 주세요.")
+            return False
+        if key == CERT_AGENT_NO_KEY:
+            # First login on this PC registers it, and that step needs a browser
+            # that can reach the agent itself. Pushing an unregistered PC
+            # through here could use up one of the account's 1–2 PC slots.
+            tell("⚠ 이 PC는 아직 더벨에 등록되지 않았습니다. 평소 쓰는 Edge에서 더벨에 "
+                 "한 번 로그인해 주세요 (권한 창이 뜨면 [허용]). 그 뒤로는 자동으로 됩니다.")
+            return False
+        logger.info(f"{stage} 브라우저가 보안프로그램에 닿지 않음 — 보안프로그램 응답을 대신 전달 "
+                    f"(인증키 {len(key)}자)")
+        # Relay the reply untouched — exactly what the page itself would have
+        # received and put into pseq.
+        replies = {"/INSTALL": "INSTALLED", "/GETCERTKEY": raw_key}
+        last_login["path"] = "relay"
 
-    # Attempt to fill and submit login form
-    form_submitted = _find_login_form_and_fill(driver, user_id, password)
-    if not form_submitted:
+    started, alert_text = _run_site_login(driver, user_id, password, replies)
+    if alert_text:
+        tell(f"⚠ 더벨: {alert_text}")
+        if any(w in alert_text for w in _FINAL_ALERT_WORDS):
+            # thebell refused the account itself (wrong password, PC limit…).
+            # Trying again cannot help and may lock the account.
+            last_login["final"] = True
+            return False
+    if not started:
+        # The page no longer has thebell's login function: drive its button.
+        started = _find_login_form_and_fill(driver, user_id, password)
+    if not started:
         logger.warning(f"{stage} 폼 제출 실패 — 수동 로그인으로 전환 | elapsed={time.time()-t0:.1f}s")
         return False
 
-    # Wait for login to process
-    time.sleep(1)
+    time.sleep(1.5)
+    _ensure_live_window(driver)
 
-    # Check whether thebell redirected us to a security-program INSTALL page.
-    # NOTE: the normal login page always shows "보안프로그램이 설치되어 있습니다",
-    # so matching that text falsely flags every login as blocked. Only a real
-    # redirect to an install page (URL) is a reliable block signal.
+    # A redirect to the security-program install page is a real block.
+    # (The normal login page always contains "보안프로그램이 설치되어 있습니다",
+    # so matching that text would flag every login.)
     try:
         if "install" in driver.current_url.lower():
-            logger.warning(f"{stage} 보안 프로그램 설치 페이지로 리다이렉트 | url={driver.current_url} | elapsed={time.time()-t0:.1f}s")
+            logger.warning(
+                f"{stage} 보안 프로그램 설치 페이지로 리다이렉트 | url={driver.current_url} | "
+                f"elapsed={time.time()-t0:.1f}s"
+            )
             return False
     except Exception as e:
         logger.warning(f"{stage} 보안 프로그램 확인 중 오류 | error={type(e).__name__}: {e}")
 
-    # Check for login error messages
+    # Wrong credentials — say so plainly instead of silently waiting 5 minutes.
     try:
         page_source = driver.page_source
-        error_indicators = ["아이디 또는 비밀번호", "로그인 실패", "입력해 주세요", "확인해 주세요"]
-        for ind in error_indicators:
+        for ind in ("아이디 또는 비밀번호", "로그인 실패", "입력해 주세요", "확인해 주세요"):
             if ind in page_source:
                 logger.warning(f"{stage} 로그인 실패 메시지 | match='{ind}' | elapsed={time.time()-t0:.1f}s")
+                last_login["final"] = True
+                last_login["notice"] = "아이디 또는 비밀번호를 확인해 주세요."
+                if on_progress:
+                    on_progress("⚠ 아이디 또는 비밀번호를 확인해 주세요. 브라우저에서 직접 로그인해 주세요.")
                 return False
     except Exception as e:
         logger.warning(f"{stage} 로그인 오류 확인 중 예외 | error={type(e).__name__}: {e}")
 
-    # Verify login success — ONLY trust page UI indicators, not URL changes
-    # Navigate to main page to check for logout button
-    try:
-        driver.get(THEBELL_BASE)
-    except Exception as e:
-        logger.warning(
-            f"{stage} 로그인 확인 페이지 타임아웃 | error={type(e).__name__}: {str(e)[:200]} | elapsed={time.time()-t0:.1f}s"
-        )
-    time.sleep(1)
-
+    # Already through? Then we're done without waiting at all.
     if _check_logged_in(driver):
         logger.info(f"{stage} 성공! | elapsed={time.time()-t0:.1f}s")
         return True
 
-    logger.warning(f"{stage} 결과 불확실 — 수동 로그인으로 전환 | url={driver.current_url} | elapsed={time.time()-t0:.1f}s")
+    # Otherwise sit on the page: a device prompt may be waiting for a click.
+    if _looks_like_device_prompt(driver) or len(_window_handles(driver)) > 1:
+        if on_progress:
+            on_progress("기기 인증 대기 중입니다. 브라우저에 차단/허용 알림이 "
+                        "보이면 [허용]을 눌러 주세요.")
+        logger.info(f"{stage} 기기 인증 대기 중")
+
+    if _wait_for_login(driver, DEVICE_AUTH_TIMEOUT, on_progress, f"{stage}:대기"):
+        logger.info(f"{stage} 성공! | elapsed={time.time()-t0:.1f}s")
+        return True
+
+    logger.warning(
+        f"{stage} 결과 불확실 — 수동 로그인으로 전환 | url={driver.current_url} | "
+        f"elapsed={time.time()-t0:.1f}s"
+    )
     return False
 
 
-def _manual_login_sync(driver, timeout: int = LOGIN_TIMEOUT) -> bool:
-    """Open TheBell and wait for user to log in manually.
+def _manual_login_sync(
+    driver,
+    timeout: int = LOGIN_TIMEOUT,
+    on_progress: callable | None = None,
+) -> bool:
+    """Wait for the user to finish logging in themselves.
 
-    IMPORTANT: Do NOT navigate or use driver.get/back during the wait loop.
-    The user is controlling the browser — we just poll _check_logged_in.
+    Only loads the login page when the browser isn't already somewhere useful:
+    if auto-login left a device prompt or a half-finished form on screen,
+    reloading would throw the user's progress away.
     """
     stage = "[로그인:수동]"
     t0 = time.time()
-    # Load login page once to start
-    _load_login_page(driver)
+
+    _ensure_live_window(driver)
+    on_login_surface = False
+    try:
+        url = (driver.current_url or "").lower()
+        on_login_surface = ("thebell.co.kr" in url
+                            and ("login" in url or "cert" in url or "member" in url))
+    except Exception:
+        pass
+    if len(_window_handles(driver)) > 1 or _looks_like_device_prompt(driver):
+        on_login_surface = True     # a prompt is open — do not navigate
+
+    if not on_login_surface:
+        _load_login_page(driver)
 
     logger.info(f"{stage} 브라우저에서 더벨 로그인을 완료하세요 (최대 {timeout}초 대기)...")
+    if on_progress:
+        on_progress("브라우저에서 더벨 로그인을 완료해 주세요. "
+                    "주소창 아래에 차단/허용 알림이 뜨면 [허용]을 눌러 주세요.")
 
-    last_url = driver.current_url
-    check_count = 0
-    while time.time() - t0 < timeout:
-        try:
-            current_url = driver.current_url
-            check_count += 1
-
-            if current_url != last_url:
-                logger.info(f"{stage} 페이지 이동 감지 | {last_url} → {current_url} | elapsed={time.time()-t0:.1f}s")
-                last_url = current_url
-                time.sleep(1)  # Wait for new page to fully load
-
-            if _check_logged_in(driver):
-                logger.info(f"{stage} 성공! | elapsed={time.time()-t0:.1f}s | checks={check_count}")
-                return True
-
-        except Exception as e:
-            logger.debug(f"{stage} 폴링 오류 | error={type(e).__name__}: {str(e)[:100]} | elapsed={time.time()-t0:.1f}s")
-        time.sleep(1)
-
-    logger.error(f"{stage} 타임아웃 ({timeout}초) | checks={check_count} | last_url={last_url}")
-    return False
+    ok = _wait_for_login(driver, timeout, on_progress, stage)
+    if not ok:
+        logger.error(f"{stage} 타임아웃 ({timeout}초)")
+    return ok
 
 
-def _login_sync(driver) -> bool:
-    """Combined login: try auto-login first, then fall back to manual.
+def _login_sync(driver, on_progress: callable | None = None, unattended: bool = False) -> bool:
+    """Combined login: try auto-login first, then wait for the user.
 
-    Flow:
-    1. Try auto-login with configured THEBELL_ID/PW
-    2. If auto-login fails, open browser for manual login
+    unattended: nobody is at the screen, so a failed automatic login is the
+    answer — do not sit for five minutes waiting for a click.
     """
     stage = "[로그인]"
     t0 = time.time()
     logger.info(f"{stage} ===== 로그인 프로세스 시작 =====")
 
-    # Step 1: Try auto-login
+    # Idempotent — the driver already did this at creation. Repeated here so a
+    # context built by another path still gets the prompt answered.
+    grant_thebell_permissions(driver)
+
     try:
-        if _auto_login_sync(driver):
+        if _auto_login_sync(driver, on_progress):
             logger.info(f"{stage} 자동 로그인으로 완료 | total_elapsed={time.time()-t0:.1f}s")
             return True
     except Exception as e:
         logger.warning(
-            f"{stage} 자동 로그인 중 예외 | error={type(e).__name__}: {str(e)[:200]} | elapsed={time.time()-t0:.1f}s"
+            f"{stage} 자동 로그인 중 예외 | error={type(e).__name__}: {str(e)[:200]} | "
+            f"elapsed={time.time()-t0:.1f}s"
         )
 
-    # Step 2: Fall back to manual login
+    if unattended:
+        logger.warning(f"{stage} 자동 로그인 실패 (무인 실행 — 수동 대기 없음) | "
+                       f"elapsed={time.time()-t0:.1f}s")
+        return False
+
     logger.info(f"{stage} 수동 로그인 모드로 전환 | elapsed={time.time()-t0:.1f}s")
-    result = _manual_login_sync(driver)
-    logger.info(f"{stage} ===== 로그인 프로세스 종료 | result={'성공' if result else '실패'} | total_elapsed={time.time()-t0:.1f}s =====")
+    result = _manual_login_sync(driver, on_progress=on_progress)
+    if result:
+        last_login["path"] = "manual"
+    logger.info(
+        f"{stage} ===== 로그인 프로세스 종료 | result={'성공' if result else '실패'} | "
+        f"total_elapsed={time.time()-t0:.1f}s ====="
+    )
     return result
 
 
-async def login(context: SeleniumContext) -> bool:
+def relogin_sync(driver, on_progress: callable | None = None, unattended: bool = False) -> bool:
+    """Log in again mid-run, on the same window (used when an article comes
+    back as the logged-out version)."""
+    try:
+        return _login_sync(driver, on_progress, unattended)
+    except Exception as e:
+        logger.error(f"[로그인] 재로그인 오류 | {type(e).__name__}: {str(e)[:200]}")
+        return False
+
+
+async def login(context: SeleniumContext, on_progress: callable | None = None,
+                unattended: bool = False) -> bool:
     """Login to TheBell. Tries auto-login first, then manual. Returns True on success."""
     try:
-        return await asyncio.to_thread(_login_sync, context.driver)
+        return await asyncio.to_thread(_login_sync, context.driver, on_progress, unattended)
     except Exception as e:
         logger.error(
             f"[로그인] 치명적 오류 | error={type(e).__name__}: {str(e)[:300]}",
@@ -470,10 +1162,21 @@ async def login(context: SeleniumContext) -> bool:
         return False
 
 
-def _parse_datetime(date_str: str) -> datetime | None:
+def _short_date(now: datetime, month: int, day: int, hour: int = 0, minute: int = 0) -> datetime:
+    """A date written without its year. Lists only show past articles, so a
+    result well in the future means the year just rolled over: "12-31" read on
+    2 January is last year's, not eleven months ahead (which used to count as
+    "inside the window" and pull every old article into January's first runs)."""
+    dt = datetime(now.year, month, day, hour, minute, tzinfo=KST)
+    if dt - now > timedelta(days=2):
+        dt = dt.replace(year=now.year - 1)
+    return dt
+
+
+def _parse_datetime(date_str: str, now: datetime | None = None) -> datetime | None:
     """Parse TheBell date string into datetime."""
     date_str = date_str.strip()
-    now = datetime.now(KST)
+    now = now or datetime.now(KST)
 
     patterns = [
         # Full: 2026.03.09 09:27 or 2026-03-09 09:27
@@ -497,11 +1200,10 @@ def _parse_datetime(date_str: str) -> datetime | None:
                     return datetime(int(groups[0]), int(groups[1]), int(groups[2]),
                                     tzinfo=KST)
                 elif kind == "short_datetime":
-                    return datetime(now.year, int(groups[0]), int(groups[1]),
-                                    int(groups[2]), int(groups[3]), tzinfo=KST)
+                    return _short_date(now, int(groups[0]), int(groups[1]),
+                                       int(groups[2]), int(groups[3]))
                 elif kind == "short_date":
-                    return datetime(now.year, int(groups[0]), int(groups[1]),
-                                    tzinfo=KST)
+                    return _short_date(now, int(groups[0]), int(groups[1]))
             except (ValueError, OverflowError):
                 continue
     return None
@@ -565,6 +1267,31 @@ def _navigate_to_main(driver):
     time.sleep(1)
 
 
+# Article links are what every list page is actually waited on for.
+_LIST_READY_CSS = 'a[href*="newsview.asp"], a[href*="NewsView.asp"]'
+
+
+def _wait_for_list(driver, timeout: float = 4.0) -> bool:
+    """Return as soon as the list page has article links.
+
+    pageLoadStrategy is `eager`, so driver.get() comes back at
+    DOMContentLoaded and the rows may land a moment later. The old code paid a
+    flat sleep(1) after every navigation and every page turn; this usually
+    returns in a fraction of that and waits longer only when it has to.
+    """
+    try:
+        WebDriverWait(driver, timeout).until(
+            EC.presence_of_element_located((By.CSS_SELECTOR, _LIST_READY_CSS))
+        )
+        return True
+    except TimeoutException:
+        return False
+    except Exception:
+        # Never let the optimisation itself break navigation.
+        time.sleep(0.5)
+        return False
+
+
 def _navigate_to_section(driver, section_code: str) -> bool:
     """Navigate directly to a section page by its code.
 
@@ -578,12 +1305,14 @@ def _navigate_to_section(driver, section_code: str) -> bool:
         driver.get(url)
         logger.info(f"{stage} 페이지 로드 완료 | elapsed={time.time()-t0:.1f}s")
     except Exception as e:
+        if window_gone(e):
+            raise       # not a slow page: the window is gone (crawl loop recovers)
         logger.warning(
             f"{stage} 페이지 로드 타임아웃 (부분 로드로 계속) | "
             f"error={type(e).__name__}: {str(e)[:200]} | elapsed={time.time()-t0:.1f}s"
         )
         # Page may be partially loaded but still usable — continue
-    time.sleep(1)
+    _wait_for_list(driver)
 
     if _is_error_page(driver):
         logger.error(f"{stage} 에러 페이지 | url={driver.current_url} | title={driver.title} | elapsed={time.time()-t0:.1f}s")
@@ -641,7 +1370,7 @@ def _click_next_page(driver) -> bool:
                     """)
                     if result:
                         logger.info(f"JS 페이지네이션: {func}({next_page})")
-                        time.sleep(1)
+                        _wait_for_list(driver)
                         return True
                 except Exception:
                     continue
@@ -662,7 +1391,7 @@ def _click_next_page(driver) -> bool:
                         if el.is_displayed():
                             logger.info(f"onclick 페이지네이션 클릭: {next_page}")
                             el.click()
-                            time.sleep(1)
+                            _wait_for_list(driver)
                             return True
             except Exception:
                 pass
@@ -691,7 +1420,7 @@ def _click_next_page(driver) -> bool:
                     if link.is_displayed():
                         logger.info(f"다음 페이지 클릭: '{text or title_attr or alt_attr}'")
                         link.click()
-                        time.sleep(1)
+                        _wait_for_list(driver)
                         return True
         except Exception:
             continue
@@ -718,7 +1447,7 @@ def _click_next_page(driver) -> bool:
                             if link.text.strip() == next_num and link.is_displayed():
                                 logger.info(f"페이지 {next_num} 클릭")
                                 link.click()
-                                time.sleep(1)
+                                _wait_for_list(driver)
                                 return True
                 break
     except Exception:
@@ -745,7 +1474,7 @@ def _click_next_page(driver) -> bool:
                     driver.get(next_url)
                 except Exception as e:
                     logger.warning(f"페이지네이션 타임아웃 (부분 로드로 계속): {type(e).__name__}")
-                time.sleep(1)
+                _wait_for_list(driver)
                 return True
     except Exception:
         pass
@@ -907,8 +1636,13 @@ def _crawl_current_page(driver, category_label: str) -> list[ArticleInfo]:
     return articles
 
 
-def _fetch_article_details(driver, articles: list[ArticleInfo], on_progress=None) -> None:
-    """Fetch publish dates and summaries for articles missing them by visiting detail pages."""
+def _fetch_article_details(driver, articles: list[ArticleInfo], on_progress=None,
+                           use_browser: bool = True) -> None:
+    """Fetch publish dates and summaries for articles missing them by visiting detail pages.
+
+    use_browser=False: the browser is gone, so stop after the HTTP pass —
+    the leftovers keep their list-page values (undated ones stay in).
+    """
     stage = "[크롤링:상세정보]"
     t0 = time.time()
     # Articles needing date OR summary
@@ -926,6 +1660,38 @@ def _fetch_article_details(driver, articles: list[ArticleInfo], on_progress=None
     logger.info(f"{stage} 시작 | 대상={len(needs_detail)}개 / 전체={len(articles)}개")
     if on_progress:
         on_progress(f"기사 상세정보 보완 중... ({len(needs_detail)}개)")
+
+    # Fast path: the date and summary live in the article HTML, so fetch them
+    # directly — a few at a time — instead of driving the browser to every
+    # article in turn. Whatever this can't resolve falls through to the
+    # browser loop below, so nothing is lost when a page doesn't cooperate.
+    t_http = time.time()
+    before = len(needs_detail)
+    try:
+        needs_detail = _fetch_details_over_http(driver, needs_detail)
+    except Exception as e:
+        logger.warning(
+            f"{stage} HTTP 보완 실패 — 브라우저로 전체 처리 | {type(e).__name__}: {str(e)[:150]}"
+        )
+    resolved = before - len(needs_detail)
+    logger.info(
+        f"{stage} HTTP 보완 | 해결={resolved}/{before}개 | "
+        f"브라우저 필요={len(needs_detail)}개 | elapsed={time.time()-t_http:.1f}s"
+    )
+    if on_progress:
+        on_progress(f"상세정보 {resolved}/{before}개 빠른 보완 완료")
+
+    if not needs_detail:
+        elapsed = time.time() - t0
+        logger.info(f"{stage} 완료 (HTTP만으로 처리) | elapsed={elapsed:.1f}s")
+        if on_progress:
+            on_progress(f"상세정보 보완 완료 ({elapsed:.0f}초)")
+        return
+    if not use_browser:
+        logger.warning(f"{stage} 브라우저가 없어 {len(needs_detail)}개는 목록 정보로 둡니다")
+        return
+
+    logger.info(f"{stage} 브라우저 폴백 시작 | 대상={len(needs_detail)}개")
 
     # Save current URL to return later
     original_url = driver.current_url
@@ -1096,9 +1862,7 @@ def _fetch_article_details(driver, articles: list[ArticleInfo], on_progress=None
             consecutive_errors += 1
             err_msg = str(e).lower()
             is_session_dead = (
-                "invalid session" in err_msg
-                or "disconnected" in err_msg
-                or "session deleted" in err_msg
+                window_gone(e)
                 or "unable to receive message from renderer" in err_msg
             )
             if is_session_dead or consecutive_errors >= 3:
@@ -1115,12 +1879,15 @@ def _fetch_article_details(driver, articles: list[ArticleInfo], on_progress=None
 
     elapsed = time.time() - t0
     logger.info(
-        f"{stage} 완료 | 대상={len(needs_detail)}개 | "
+        f"{stage} 완료 | HTTP해결={resolved}개 | 브라우저대상={len(needs_detail)}개 | "
         f"날짜추출={date_fetched}개 | 요약추출={summary_fetched}개 | 시간미포함={no_time_count}개 | "
         f"연속에러={consecutive_errors} | elapsed={elapsed:.1f}s"
     )
     if on_progress:
-        on_progress(f"상세정보 보완: 날짜 {date_fetched}개, 요약 {summary_fetched}개 추출 ({elapsed:.0f}초)")
+        on_progress(
+            f"상세정보 보완: 빠른 처리 {resolved}개 + 브라우저 "
+            f"날짜 {date_fetched}개, 요약 {summary_fetched}개 ({elapsed:.0f}초)"
+        )
 
     # Return to original page
     try:
@@ -1136,14 +1903,19 @@ def _crawl_section_sync(
     date_from: datetime,
     date_to: datetime,
     on_progress: callable | None = None,
+    info: dict | None = None,
 ) -> list[ArticleInfo]:
-    """Crawl articles from the currently navigated section with pagination."""
+    """Crawl articles from the currently navigated section with pagination.
+
+    `info`, when given, receives {"pages": n, "truncated": bool}.
+    """
     stage = f"[크롤링:섹션:{category_label}]"
     t0 = time.time()
     all_articles = []
     seen_ids = set()
     page_num = 1
-    max_pages = 20
+    max_pages = MAX_PAGES_PER_SECTION
+    truncated = False
     consecutive_undated_pages = 0  # track pages with no datable articles
     logger.info(f"{stage} 시작 | date_range={date_from.strftime('%Y-%m-%d %H:%M')}~{date_to.strftime('%Y-%m-%d %H:%M')}")
 
@@ -1166,15 +1938,16 @@ def _crawl_section_sync(
         seen_ids.update(new_ids)
 
         # Filter by date window — undated articles are ALWAYS included (never miss)
-        found_old = False
         dated_count = 0
+        last_dated_is_old = False
         for a in articles:
             if a.published_at:
                 dated_count += 1
+                last_dated_is_old = a.published_at < date_from
                 if date_from <= a.published_at <= date_to:
                     all_articles.append(a)
                 elif a.published_at < date_from:
-                    found_old = True
+                    pass
                 # future dates: include (clock skew tolerance)
                 else:
                     all_articles.append(a)
@@ -1191,7 +1964,11 @@ def _crawl_section_sync(
         if on_progress:
             on_progress(f"{category_label}: {len(all_articles)}개 수집 중... (페이지 {page_num})")
 
-        if found_old:
+        # The list runs newest-first, so the window is behind us once the page
+        # *ends* on an old article. One old article elsewhere on the page (a
+        # pinned or re-published piece) used to end the section right there,
+        # dropping everything on the following pages.
+        if last_dated_is_old:
             break
 
         # Safety: if 3+ consecutive pages have zero parseable dates,
@@ -1206,12 +1983,21 @@ def _crawl_section_sync(
             )
             break
 
+        if page_num >= max_pages:
+            truncated = True
+            logger.warning(f"{stage} 페이지 상한({max_pages}) 도달 — 더 오래된 기사는 읽지 못했습니다")
+            if on_progress:
+                on_progress(f"⚠ {category_label}: 페이지 상한({max_pages})에 닿아 일부만 수집했습니다")
+            break
+
         # Try to go to next page
         if not _click_next_page(driver):
             break
 
         page_num += 1
 
+    if info is not None:
+        info.update(pages=page_num, truncated=truncated)
     elapsed = time.time() - t0
     logger.info(
         f"{stage} 완료 | 기사={len(all_articles)}개 | 페이지={page_num} | elapsed={elapsed:.1f}s"
@@ -1227,50 +2013,135 @@ async def crawl_all_categories(
     date_from: datetime,
     date_to: datetime,
     on_progress: callable | None = None,
+    report: dict | None = None,
+    plan: list[tuple[str, str]] | None = None,
+    relogin: callable | None = None,
 ) -> list[ArticleInfo]:
-    """Crawl all target categories by navigating directly to section URLs."""
+    """Crawl all target categories by navigating directly to section URLs.
+
+    `plan` is the (label, code) lists to read, by default the ones chosen on
+    the settings page (app/services/sections.py). `report`, when given, receives {"sections": [{label, code, count, error,
+    truncated}], "failed": [labels], "truncated": [labels], "crashed": bool,
+    "browser_lost": bool, "reopened": bool} so an unattended run can tell "no
+    news" from "a section did not load".
+
+    A closed window costs at most the list being read: the crawl moves to
+    another window or a new tab and reads that list again. If the browser
+    itself is gone and `relogin` is given, it opens a fresh one once
+    (context.reopen_sync), logs in with relogin(driver) and carries on. Either
+    way the articles collected before are returned, never thrown away.
+    """
+
+    section_codes = list(plan) if plan is not None else sections.plan()
+    # Filled as the crawl goes, so even an unexpected failure returns what was read.
+    kept: dict = {"articles": [], "sections": []}
+
+    def say(msg: str) -> None:
+        if on_progress:
+            on_progress(msg)
 
     def _crawl_sync():
         stage = "[크롤링:전체]"
         t_total = time.time()
         driver = context.driver
-        all_articles: list[ArticleInfo] = []
+        all_articles: list[ArticleInfo] = kept["articles"]
         seen_ids = set()
         seen_titles = set()
 
         # Per-section tracking for summary
-        section_results = []  # list of (label, code, article_count, elapsed, error_msg)
+        section_results = kept["sections"]  # (label, code, article_count, elapsed, error_msg)
+        truncated_sections: list[str] = []
+        reopened = False
+        browser_lost = False
+
+        def get_window_back(label: str) -> bool:
+            """The window went away while `label` was being read. Use another
+            one, or (once per crawl) open the browser again and log back in."""
+            nonlocal driver, reopened
+            if recover_window(driver):
+                logger.warning(f"{stage} 닫힌 창 대신 남은 창/새 탭으로 계속 | section={label}")
+                say(f"브라우저 창이 닫혀 다른 창에서 '{label}'부터 이어서 읽습니다")
+                return True
+            reopen = getattr(context, "reopen_sync", None)
+            if reopened or relogin is None or reopen is None:
+                return False
+            reopened = True
+            logger.warning(f"{stage} 브라우저 종료 — 새로 열고 다시 로그인 | section={label}")
+            say("⚠ 브라우저가 닫혀 새 창을 열고 다시 로그인합니다. "
+                "수집이 끝날 때까지 창을 닫지 마세요.")
+            try:
+                if not reopen():
+                    return False
+                driver = context.driver
+                if not relogin(driver):
+                    logger.error(f"{stage} 새 창에서 다시 로그인하지 못했습니다")
+                    return False
+            except Exception as e:
+                logger.error(f"{stage} 브라우저 다시 열기 실패 | {type(e).__name__}: {str(e)[:200]}")
+                return False
+            logger.info(f"{stage} 새 창 로그인 완료 — {label}부터 이어서 수집")
+            say(f"다시 로그인했습니다 — '{label}'부터 이어서 읽습니다")
+            return True
 
         logger.info(
             f"{stage} ===== 크롤링 시작 ===== | "
             f"date_range={date_from.strftime('%Y-%m-%d %H:%M')}~{date_to.strftime('%Y-%m-%d %H:%M')} | "
-            f"sections={len(SECTION_CODES)}개"
+            f"sections={len(section_codes)}개"
         )
 
-        for label, code in SECTION_CODES:
+        i = 0
+        retried: set[int] = set()
+        while i < len(section_codes):
+            label, code = section_codes[i]
             t_section = time.time()
-            if on_progress:
-                on_progress(f"카테고리 수집 시작: {label}")
+            say(f"카테고리 수집 시작: {label}")
 
-            if not _navigate_to_section(driver, code):
-                elapsed_s = time.time() - t_section
-                error_msg = f"섹션 이동 실패 (Code={code})"
-                section_results.append((label, code, 0, elapsed_s, error_msg))
-                logger.error(f"{stage} {error_msg} | elapsed={elapsed_s:.1f}s")
-                if on_progress:
-                    on_progress(f"⚠ '{label}' {error_msg}")
-                continue
-
+            sec_info: dict = {}
             try:
-                articles = _crawl_section_sync(driver, label, date_from, date_to, on_progress)
+                if not _navigate_to_section(driver, code):
+                    elapsed_s = time.time() - t_section
+                    error_msg = f"섹션 이동 실패 (Code={code})"
+                    section_results.append((label, code, 0, elapsed_s, error_msg))
+                    logger.error(f"{stage} {error_msg} | elapsed={elapsed_s:.1f}s")
+                    say(f"⚠ '{label}' {error_msg}")
+                    i += 1
+                    continue
+                articles = _crawl_section_sync(driver, label, date_from, date_to,
+                                               on_progress, sec_info)
+                # A page turn into a closed window looks like the last page.
+                # Check, so the list is read again instead of cut short.
+                if not _alive(driver):
+                    raise NoSuchWindowException("window closed while reading the list")
             except Exception as e:
                 elapsed_s = time.time() - t_section
-                error_msg = f"섹션 크롤링 예외: {type(e).__name__}: {str(e)[:200]}"
-                section_results.append((label, code, 0, elapsed_s, error_msg))
-                logger.error(f"{stage} {error_msg} | elapsed={elapsed_s:.1f}s", exc_info=True)
-                if on_progress:
-                    on_progress(f"⚠ '{label}' 크롤링 오류: {type(e).__name__}")
-                continue
+                # Whatever the error says, a window that no longer answers is
+                # the cause (a closed tab can first surface as an empty URL).
+                if not window_gone(e) and _alive(driver):
+                    error_msg = f"섹션 크롤링 예외: {type(e).__name__}: {str(e)[:200]}"
+                    section_results.append((label, code, 0, elapsed_s, error_msg))
+                    logger.error(f"{stage} {error_msg} | elapsed={elapsed_s:.1f}s", exc_info=True)
+                    say(f"⚠ '{label}' 크롤링 오류: {type(e).__name__}")
+                    i += 1
+                    continue
+                logger.warning(f"{stage} 창 닫힘 | section={label} | "
+                               f"{type(e).__name__}: {str(e)[:150]}")
+                say(f"⚠ '{label}'을(를) 읽는 중 브라우저 창이 닫혔습니다")
+                back = get_window_back(label)
+                if back and i not in retried:
+                    retried.add(i)
+                    continue        # the same list again, in the window we got back
+                section_results.append((label, code, 0, elapsed_s, "브라우저 창이 닫힘"))
+                if back:
+                    i += 1
+                    continue
+                browser_lost = True
+                for rest_label, rest_code in section_codes[i + 1:]:
+                    section_results.append((rest_label, rest_code, 0, 0.0, "브라우저가 닫혀 읽지 못함"))
+                missed = [l for l, _ in section_codes[i:]]
+                logger.error(f"{stage} 브라우저 종료 — 남은 목록 {len(missed)}개 건너뜀: {missed}")
+                say(f"⚠ 브라우저가 닫혀 {len(missed)}개 목록({', '.join(missed)})을 읽지 못했습니다. "
+                    f"앞서 모은 기사 {len(all_articles)}개로 계속합니다.")
+                break
 
             new_count = 0
             for a in articles:
@@ -1284,29 +2155,32 @@ async def crawl_all_categories(
 
             elapsed_s = time.time() - t_section
             section_results.append((label, code, new_count, elapsed_s, None))
+            if sec_info.get("truncated"):
+                truncated_sections.append(label)
             logger.info(
                 f"{stage} 섹션 완료: {label} | 신규={new_count}개 (중복제외) | "
                 f"원본={len(articles)}개 | elapsed={elapsed_s:.1f}s"
             )
+            i += 1
 
         if len(all_articles) == 0:
-            msg = "전체 크롤링 결과 0개 — 로그인 만료, 봇 차단, 또는 사이트 구조 변경 가능성"
+            msg = ("브라우저가 닫혀 기사를 하나도 모으지 못했습니다" if browser_lost else
+                   "전체 크롤링 결과 0개 — 로그인 만료, 봇 차단, 또는 사이트 구조 변경 가능성")
             logger.error(f"{stage} {msg}")
-            if on_progress:
-                on_progress(f"⚠ {msg}")
+            say(f"⚠ {msg}")
         else:
             # Fetch dates for undated articles from detail pages
             # This may fail if browser session dies — that's OK,
             # we still return what we have (undated articles are kept)
             try:
-                _fetch_article_details(driver, all_articles, on_progress)
+                _fetch_article_details(driver, all_articles, on_progress,
+                                       use_browser=not browser_lost)
             except Exception as e:
                 logger.warning(
                     f"{stage} 상세정보 보완 중 오류 (수집된 기사는 유지) | "
                     f"error={type(e).__name__}: {str(e)[:200]}"
                 )
-                if on_progress:
-                    on_progress(f"⚠ 상세정보 보완 중 오류 — 수집된 기사는 유지됩니다")
+                say("⚠ 상세정보 보완 중 오류 — 수집된 기사는 유지됩니다")
 
             # Post-filter: ONLY remove articles with confirmed old dates
             # Articles without dates are ALWAYS kept (never risk missing)
@@ -1315,14 +2189,13 @@ async def crawl_all_categories(
                 a for a in all_articles
                 if not a.published_at or (date_from <= a.published_at <= date_to)
             ]
+            kept["articles"] = all_articles
             filtered_count = before_count - len(all_articles)
             if filtered_count > 0:
                 logger.info(f"{stage} 날짜 확인 후 범위 외 기사 {filtered_count}개 제거")
-                if on_progress:
-                    on_progress(f"날짜 확인 후 범위 외 기사 {filtered_count}개 제거")
+                say(f"날짜 확인 후 범위 외 기사 {filtered_count}개 제거")
 
-            if on_progress:
-                on_progress(f"전체 크롤링 완료: 총 {len(all_articles)}개 기사 수집")
+            say(f"전체 크롤링 완료: 총 {len(all_articles)}개 기사 수집")
 
         # ===== Final Summary =====
         total_elapsed = time.time() - t_total
@@ -1334,9 +2207,12 @@ async def crawl_all_categories(
             f"{stage} ===== 크롤링 완료 요약 =====",
             f"  총 소요시간: {total_elapsed:.1f}s",
             f"  날짜 범위: {date_from.strftime('%Y-%m-%d %H:%M')} ~ {date_to.strftime('%Y-%m-%d %H:%M')}",
-            f"  섹션: 성공={len(success_sections)}/{len(SECTION_CODES)} | 실패={len(failed_sections)}/{len(SECTION_CODES)}",
+            f"  섹션: 성공={len(success_sections)}/{len(section_codes)} | 실패={len(failed_sections)}/{len(section_codes)}",
             f"  총 기사: {len(all_articles)}개 (필터 전: {total_articles}개)",
         ]
+        if reopened or browser_lost:
+            summary_lines.append(f"  브라우저: 다시 열기={'예' if reopened else '아니오'} | "
+                                 f"끝까지 복구 못함={'예' if browser_lost else '아니오'}")
         for label, code, count, elapsed_s, err in section_results:
             status = f"✓ {count}개 ({elapsed_s:.1f}s)" if err is None else f"✗ {err} ({elapsed_s:.1f}s)"
             summary_lines.append(f"  [{code}] {label}: {status}")
@@ -1346,13 +2222,20 @@ async def crawl_all_categories(
                 summary_lines.append(f"  [{code}] {label}: {err}")
 
         logger.info("\n".join(summary_lines))
+        if report is not None:
+            report.update(
+                sections=[{"label": l, "code": c, "count": n, "error": err,
+                           "truncated": l in truncated_sections}
+                          for l, c, n, _, err in section_results],
+                failed=[r[0] for r in failed_sections],
+                truncated=truncated_sections, crashed=False,
+                browser_lost=browser_lost, reopened=reopened)
 
-        if on_progress:
-            success_msg = f"크롤링 요약: {len(success_sections)}/{len(SECTION_CODES)} 섹션 성공, 총 {len(all_articles)}개 기사 ({total_elapsed:.0f}초)"
-            on_progress(success_msg)
-            if failed_sections:
-                fail_names = ", ".join(r[0] for r in failed_sections)
-                on_progress(f"⚠ 실패 섹션: {fail_names}")
+        success_msg = f"크롤링 요약: {len(success_sections)}/{len(section_codes)} 섹션 성공, 총 {len(all_articles)}개 기사 ({total_elapsed:.0f}초)"
+        say(success_msg)
+        if failed_sections:
+            fail_names = ", ".join(r[0] for r in failed_sections)
+            say(f"⚠ 실패 섹션: {fail_names}")
 
         return all_articles
 
@@ -1363,7 +2246,23 @@ async def crawl_all_categories(
             f"[크롤링:전체] 치명적 오류 | type={type(e).__name__} | "
             f"message={str(e)[:300]} | "
             f"date_range={date_from.strftime('%Y-%m-%d')}~{date_to.strftime('%Y-%m-%d')} | "
-            f"categories={len(SECTION_CODES)}개",
+            f"categories={len(section_codes)}개 | 그때까지 모은 기사={len(kept['articles'])}개",
             exc_info=True,
         )
-        return []
+        # Whatever was read before the failure is still good news.
+        got = list(kept["articles"])
+        try:
+            got = [a for a in got
+                   if not a.published_at or (date_from <= a.published_at <= date_to)]
+        except Exception:
+            pass        # keep them all rather than fail a second time
+        done = {r[0] for r in kept["sections"] if r[4] is None}
+        if report is not None:
+            report.update(
+                sections=[{"label": l, "code": c, "count": n, "error": err, "truncated": False}
+                          for l, c, n, _, err in kept["sections"]],
+                failed=[l for l, _ in section_codes if l not in done],
+                truncated=[], crashed=True, error=f"{type(e).__name__}: {str(e)[:200]}")
+        if got:
+            say(f"⚠ 수집 중 오류가 났지만 그때까지 모은 기사 {len(got)}개는 그대로 씁니다")
+        return got

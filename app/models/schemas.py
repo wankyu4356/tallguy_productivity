@@ -32,6 +32,9 @@ class ArticleRecommendation(BaseModel):
     article_id: str
     recommended: bool = False
     reason: str = ""
+    # True when the model call for this article failed. `recommended` is then
+    # True only so the UI shows it for manual choice — it is not a real pick.
+    failed: bool = False
 
 
 class ClassificationCategory(BaseModel):
@@ -56,6 +59,9 @@ class ClassifiedOutput(BaseModel):
     article_order: list[str] = []  # ordered article IDs
     is_fallback: bool = False  # True if LLM classification failed
     fallback_reason: str = ""  # 실패 원인
+    # Articles the model left out, parked under the fallback heading
+    # (taxonomy.FALLBACK_CODE: "기타 IB 동향").
+    unclassified_count: int = 0
 
 
 class SessionStatus(str, Enum):
@@ -72,6 +78,26 @@ class SessionStatus(str, Enum):
     ERROR = "error"
 
 
+class ProgressState(BaseModel):
+    """Machine-readable progress so the UI can show a real bar and an ETA.
+
+    The message log tells the user *what* is happening; this tells them
+    *how far along* it is, which is what makes a multi-minute wait bearable.
+    """
+    phase: str = ""          # crawl | recommend | fetch | classify | finalize
+    label: str = ""          # short human label for the phase
+    detail: str = ""         # what is being worked on right now
+    current: int = 0
+    total: int = 0
+    started_at: float = 0.0  # epoch seconds, for elapsed/ETA on the client
+
+    @property
+    def percent(self) -> int:
+        if self.total <= 0:
+            return 0
+        return min(100, round(self.current / self.total * 100))
+
+
 class SessionState(BaseModel):
     session_id: str
     status: SessionStatus = SessionStatus.IDLE
@@ -82,7 +108,13 @@ class SessionState(BaseModel):
     articles_with_content: list[ArticleWithContent] = []
     classification: ClassifiedOutput | None = None
     progress_messages: list[str] = []
+    progress: ProgressState = Field(default_factory=ProgressState)
     error: str = ""
     zip_path: str = ""
     date_from: datetime | None = None
     date_to: datetime | None = None
+    # Set for sessions an unattended run handed over for review: where its
+    # files live (the archive, not the 24-hour output folder) and which run.
+    origin: str = ""
+    output_dir: str = ""
+    run_date: str = ""

@@ -1,51 +1,94 @@
 {% extends "base.html" %}
 {% block title %}기사 선택 - 더벨 News Clipper{% endblock %}
 {% block content %}
+{% set failed_count = session.recommendations | selectattr('failed') | list | length %}
+{% set first_tab = 'recommend' if session.recommendations else 'manual' %}
 <div class="container">
-    <h1>기사 선택</h1>
-    <p>수집 기간: {{ session.date_from.strftime('%Y-%m-%d %H:%M') }} ~ {{ session.date_to.strftime('%Y-%m-%d %H:%M') }}</p>
-    <p>총 {{ session.articles | length }}개 기사 수집됨</p>
+    <div class="page-head">
+        <div>
+            <p class="eyebrow"><span data-pxi="paper"></span> STAGE 1 · 기사 고르기</p>
+            <h1>어떤 기사를 담을까요?</h1>
+            <p class="page-sub">
+                {{ session.date_from.strftime('%Y.%m.%d %H:%M') }} ~ {{ session.date_to.strftime('%Y.%m.%d %H:%M') }}
+                · 총 <strong>{{ session.articles | length }}개</strong> 수집됨
+            </p>
+        </div>
+    </div>
 
+    <div class="layout">
+    <aside class="rail" aria-label="카테고리">
+        <div class="rail-title">카테고리</div>
+        {% for cat_name, cat_articles in categories.items() %}
+        <a class="rail-item" href="#cat-{{ loop.index0 }}" data-cat="{{ loop.index0 }}" title="{{ cat_name }}">
+            <span class="rail-label">{{ cat_name }}</span>
+            <span class="rail-count">{{ cat_articles | length }}</span>
+        </a>
+        {% endfor %}
+        <div class="rail-sep"></div>
+        <div class="rail-note">
+            선택 <strong id="rail-sel">0</strong> / {{ session.articles | length }}개
+        </div>
+    </aside>
+
+    <div>
     <div class="card">
-        <div class="tabs">
-            <div class="tab active" data-tab="recommend" onclick="switchTab('recommend')">LLM 추천</div>
-            <div class="tab" data-tab="manual" onclick="switchTab('manual')">전체 목록 (수동)</div>
+        <div class="tabs" role="tablist" aria-label="보기">
+            <div class="tab{{ ' active' if first_tab == 'recommend' }}" role="tab" tabindex="{{ 0 if first_tab == 'recommend' else -1 }}"
+                 aria-selected="{{ 'true' if first_tab == 'recommend' else 'false' }}" aria-controls="tab-recommend"
+                 data-tab="recommend" onclick="switchTab('recommend')">AI 추천</div>
+            <div class="tab{{ ' active' if first_tab == 'manual' }}" role="tab" tabindex="{{ 0 if first_tab == 'manual' else -1 }}"
+                 aria-selected="{{ 'true' if first_tab == 'manual' else 'false' }}" aria-controls="tab-manual"
+                 data-tab="manual" onclick="switchTab('manual')">전체 목록</div>
         </div>
 
         {% if session.status.value == 'crawl_done' and not session.recommendations %}
-        <div id="recommend-action" style="margin-bottom: 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-            <label for="max-count" style="font-size: 14px; font-weight: 500;">추천 기사 수:</label>
-            <input type="number" id="max-count" min="1" max="{{ session.articles | length }}"
-                   placeholder="예: 20" style="width: 80px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 14px;">
-            <span style="font-size: 13px; color: var(--text-light);">/ {{ session.articles | length }}개</span>
-            <button class="btn btn-primary" onclick="requestRecommend()">AI 추천 받기</button>
-            <span id="recommend-status" style="color: var(--text-light);"></span>
+        <div id="recommend-action" class="recommend-box">
+            <h3><span data-pxi="robot"></span> AI에게 추천받기</h3>
+            <p>유암코 업무(구조조정 · NPL · 피투자회사 · M&amp;A)에 쓸 기사를 골라 드립니다.</p>
+            <div class="row">
+                <label for="max-count" class="field-label" style="margin: 0;">추천 개수</label>
+                <input type="number" id="max-count" min="1" max="{{ session.articles | length }}" placeholder="AI"
+                       {% if default_count %}value="{{ [default_count, session.articles | length] | min }}"{% endif %}>
+                <span class="hint">/ {{ session.articles | length }}개 · 비우면 AI가 정해요{% if default_count %} · 기본값은 설정에서 바꿔요{% endif %}</span>
+                <span class="spacer"></span>
+                <button class="btn btn-primary" id="btn-recommend" onclick="requestRecommend()"><span data-pxi="sparkle"></span> AI 추천 받기</button>
+            </div>
+            <div id="recommend-status"></div>
+        </div>
+        {% endif %}
+
+        {% if failed_count %}
+        <div class="note note--warn">
+            <span data-pxi="warn"></span>
+            <p><strong>{{ failed_count }}개 기사</strong>는 AI가 판단하지 못해서 일단 골라 두었어요. <strong>확인 필요</strong> 표시가 붙은 기사를 한 번 살펴봐 주세요.</p>
         </div>
         {% endif %}
 
         <div class="select-actions">
             <button class="btn btn-sm" onclick="selectAll(true)">전체 선택</button>
-            <button class="btn btn-sm" onclick="selectAll(false)">전체 해제</button>
-            <span id="selection-count" style="margin-left: 12px; font-weight: 500;">0 / {{ session.articles | length }} 선택됨</span>
+            <button class="btn btn-sm btn-ghost" onclick="selectAll(false)">전체 해제</button>
+            <span class="select-hint"><kbd>Shift</kbd>+클릭으로 여러 개 한 번에</span>
         </div>
 
-        <!-- LLM Recommend Tab -->
-        <div id="tab-recommend" class="tab-content">
+        <!-- AI recommendation tab -->
+        <div id="tab-recommend" class="tab-content" role="tabpanel"{% if first_tab != 'recommend' %} style="display: none;"{% endif %}>
             {% if session.recommendations %}
             {% for cat_name, cat_articles in categories.items() %}
-            <div class="category-group">
-                <h3>{{ cat_name }}</h3>
+            <div class="category-group" id="cat-{{ loop.index0 }}" data-cat="{{ loop.index0 }}">
+                <h3>{{ cat_name }} <span class="count">{{ cat_articles | length }}</span></h3>
                 <ul class="article-list">
                     {% for a in cat_articles %}
                     {% set rec = rec_map.get(a.id) %}
                     <li class="article-item">
                         <input type="checkbox" class="article-checkbox" value="{{ a.id }}"
-                               {% if rec and rec.recommended %}checked{% endif %}
-                               onchange="updateSelectionCount()">
+                               aria-label="{{ a.title }}"
+                               {% if rec and rec.recommended %}checked{% endif %}>
                         <div class="article-content-wrap">
                             <div class="article-header">
                                 <a class="article-title" href="{{ a.url }}" target="_blank" rel="noopener">{{ a.title }}</a>
-                                {% if rec and rec.recommended %}
+                                {% if rec and rec.failed %}
+                                <span class="rec-failed-badge" title="AI가 이 기사를 판단하지 못했어요. 직접 확인해 주세요.">확인 필요</span>
+                                {% elif rec and rec.recommended %}
                                 <span class="recommendation-badge">AI 추천</span>
                                 {% endif %}
                                 <span class="article-meta-inline">
@@ -53,8 +96,10 @@
                                     <span class="article-date">{% if a.published_at %}{{ a.published_at.strftime('%m-%d %H:%M') if (a.published_at.hour or a.published_at.minute) else a.published_at.strftime('%m-%d') }}{% else %}시간 미상{% endif %}</span>
                                 </span>
                             </div>
-                            {% if rec and rec.reason %}
+                            {% if rec and rec.reason and not rec.failed %}
                             <div class="article-body">{{ rec.reason }}</div>
+                            {% elif a.summary %}
+                            <div class="article-body">{{ a.summary }}</div>
                             {% endif %}
                         </div>
                     </li>
@@ -63,20 +108,25 @@
             </div>
             {% endfor %}
             {% else %}
-            <p style="color: var(--text-light);">AI 추천을 요청하거나, '전체 목록' 탭에서 수동으로 선택하세요.</p>
+            <div class="empty">
+                <span data-pxi="robot" data-s="4"></span>
+                아직 추천 결과가 없어요.<br>위에서 AI 추천을 받거나 '전체 목록'에서 직접 고르세요.
+            </div>
             {% endif %}
         </div>
 
-        <!-- Manual Tab -->
-        <div id="tab-manual" class="tab-content" style="display: none;">
+        <!-- Everything -->
+        <div id="tab-manual" class="tab-content" role="tabpanel"{% if first_tab != 'manual' %} style="display: none;"{% endif %}>
             {% for cat_name, cat_articles in categories.items() %}
-            <div class="category-group">
-                <h3>{{ cat_name }}</h3>
+            <div class="category-group" data-cat="{{ loop.index0 }}"{% if not session.recommendations %} id="cat-{{ loop.index0 }}"{% endif %}>
+                <h3>{{ cat_name }} <span class="count">{{ cat_articles | length }}</span></h3>
                 <ul class="article-list">
                     {% for a in cat_articles %}
+                    {% set rec = rec_map.get(a.id) %}
                     <li class="article-item">
                         <input type="checkbox" class="article-checkbox" value="{{ a.id }}"
-                               onchange="updateSelectionCount()">
+                               aria-label="{{ a.title }}"
+                               {% if rec and rec.recommended %}checked{% endif %}>
                         <div class="article-content-wrap">
                             <div class="article-header">
                                 <a class="article-title" href="{{ a.url }}" target="_blank" rel="noopener">{{ a.title }}</a>
@@ -96,12 +146,16 @@
             {% endfor %}
         </div>
     </div>
+    </div>
+    </div>
 
-    <div class="card" style="display: flex; justify-content: center; gap: 12px;">
-        <a href="/" class="btn" style="font-size: 16px; padding: 12px 32px;">처음으로</a>
-        <button class="btn btn-primary" onclick="confirmSelection()" style="font-size: 16px; padding: 12px 32px;">
-            선택 확정 및 PDF 생성
-        </button>
+    <div class="action-bar">
+        <a href="/" class="btn btn-ghost"><span data-pxi="back"></span> 처음으로</a>
+        <span class="spacer"></span>
+        <div class="clawd-stage" data-clawd="idle" data-clawd-scale="2" data-clawd-primary data-clawd-x="0.5"
+             data-clawd-tips="원문은 제목을 누르면 새 탭으로 열려요.|Shift+클릭으로 한 번에 여러 개!|다 고르면 오른쪽 버튼을 눌러 주세요."></div>
+        <span class="select-count" id="selection-count" aria-live="polite">0 / {{ session.articles | length }} 선택됨</span>
+        <button class="btn btn-primary" id="btn-confirm-select" onclick="confirmSelection()">선택 확정하고 PDF 만들기 <span data-pxi="play"></span></button>
     </div>
 </div>
 {% endblock %}
@@ -110,15 +164,97 @@
 <script>
 const SESSION_ID = "{{ session.session_id }}";
 
+/* Selecting articles: the whole row is the click target, Shift+click fills a
+   range inside the same tab, and an article ticked in one tab is ticked in
+   the other too (the two lists show the same articles). */
+let anchor = null;
+let lastCount = 0;
+
+function setChecked(value, on) {
+    document.querySelectorAll('.article-checkbox').forEach((cb) => {
+        if (cb.value === value) cb.checked = on;
+    });
+}
+
+function plusOne(item) {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const tag = document.createElement('span');
+    tag.className = 'plus-one';
+    tag.textContent = '+1';
+    item.appendChild(tag);
+    setTimeout(() => tag.remove(), 750);
+}
+
+function afterChange(on, item) {
+    const n = updateSelectionCount();
+    if (on && item) plusOne(item);
+    if (n !== lastCount) {
+        const milestone = on && n > 0 && n % 10 === 0;
+        clawdSay('hop', milestone ? { text: `벌써 ${n}개!` } : {});
+    }
+    lastCount = n;
+}
+
+document.addEventListener('mousedown', (e) => {
+    // Shift+click would otherwise select the page text in between.
+    if (e.shiftKey && e.target.closest('.article-item')) e.preventDefault();
+});
+
+document.addEventListener('click', (e) => {
+    const item = e.target.closest('.article-item');
+    if (!item || e.target.closest('a')) return;          // the title opens the article
+    const cb = item.querySelector('.article-checkbox');
+    const direct = e.target === cb;                       // the box already toggled itself
+    const tab = item.closest('.tab-content');
+    const range = e.shiftKey && anchor && anchor !== cb && anchor.closest('.tab-content') === tab;
+    // A Shift range repeats the last click (tick or untick) over every row in
+    // between, whatever state the end row was in — many rows start pre-ticked
+    // by the AI, and flipping the end row would untick the whole range.
+    const on = range ? anchor.checked : (direct ? cb.checked : !cb.checked);
+    if (range) {
+        const boxes = Array.from(tab.querySelectorAll('.article-checkbox'));
+        const [a, b] = [boxes.indexOf(anchor), boxes.indexOf(cb)].sort((x, y) => x - y);
+        boxes.slice(a, b + 1).forEach(x => setChecked(x.value, on));
+    } else {
+        setChecked(cb.value, on);
+    }
+    anchor = cb;
+    afterChange(on, item);
+});
+
 document.addEventListener('DOMContentLoaded', () => {
-    updateSelectionCount();
+    lastCount = updateSelectionCount();
+    // The rail jumps within whichever tab is showing.
+    document.querySelectorAll('.rail-item[data-cat]').forEach((a) => a.addEventListener('click', (e) => {
+        const tab = Array.from(document.querySelectorAll('.tab-content')).find(t => t.style.display !== 'none');
+        const group = tab && tab.querySelector(`.category-group[data-cat="${a.dataset.cat}"]`);
+        if (!group) return;
+        e.preventDefault();
+        group.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+    // Arrow keys move between the two tabs, as a tab list should.
+    document.querySelectorAll('.tab').forEach((t) => t.addEventListener('keydown', (e) => {
+        if (['ArrowLeft', 'ArrowRight', 'Enter', ' '].includes(e.key)) {
+            e.preventDefault();
+            const next = e.key === 'Enter' || e.key === ' ' ? t
+                : (t.nextElementSibling || t.parentNode.firstElementChild);
+            const target = e.key === 'ArrowLeft' ? (t.previousElementSibling || t.parentNode.lastElementChild) : next;
+            switchTab(target.dataset.tab);
+            target.focus();
+        }
+    }));
 });
 
 async function requestRecommend() {
-    const status = document.getElementById('recommend-status');
     const maxCountInput = document.getElementById('max-count');
-    const maxCount = maxCountInput && maxCountInput.value ? parseInt(maxCountInput.value) : null;
-    status.textContent = maxCount ? `AI 분석 중... (약 ${maxCount}개 추천 예정)` : 'AI 분석 중...';
+    const maxCount = maxCountInput && maxCountInput.value ? parseInt(maxCountInput.value, 10) : null;
+    const btn = document.getElementById('btn-recommend');
+
+    WaitUX.askNotifyPermission();
+    WaitUX.mount(document.getElementById('recommend-status'));
+    WaitUX.start(maxCount ? `약 ${maxCount}개를 골라 드릴게요` : 'AI가 기사를 살펴보는 중');
+    if (btn) btn.disabled = true;
+
     try {
         const body = {};
         if (maxCount) body.max_count = maxCount;
@@ -127,36 +263,47 @@ async function requestRecommend() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         });
-        // Poll for results
-        const interval = setInterval(async () => {
-            const res = await fetch(`/api/recommend/${SESSION_ID}`);
-            const data = await res.json();
-            if (data.status === 'recommend_done') {
-                clearInterval(interval);
-                window.location.reload();
-            } else if (data.status === 'error') {
-                clearInterval(interval);
-                status.textContent = '오류 발생. 수동 선택으로 진행하세요.';
-            } else {
-                status.textContent = 'AI 분석 중...';
-            }
-        }, 2000);
     } catch (e) {
-        status.textContent = '오류: ' + e.message;
+        WaitUX.finish(false, '요청 실패: ' + e.message);
+        if (btn) btn.disabled = false;
+        return;
     }
+
+    // Follow the same progress stream the other screens use, so the bar and the
+    // remaining-time estimate come from the server's own batch counts.
+    const evtSource = new EventSource(`/api/progress/${SESSION_ID}`);
+    evtSource.addEventListener('state', (event) => {
+        try { WaitUX.onState(JSON.parse(event.data)); } catch (_) { /* ignore */ }
+    });
+    evtSource.addEventListener('done', (event) => {
+        evtSource.close();
+        if (event.data === 'recommend_done') {
+            WaitUX.finish(true, '추천 완료!');
+            WaitUX.notify('추천이 끝났어요', '골라 놓은 기사를 확인해 주세요.');
+            setTimeout(() => window.location.reload(), 900);
+        } else if (event.data === 'error') {
+            WaitUX.finish(false, '추천에 실패했어요. 직접 골라 주세요.');
+            if (btn) btn.disabled = false;
+        }
+    });
+    evtSource.onerror = () => {
+        evtSource.close();
+        WaitUX.finish(false, '서버 연결이 끊겼어요');
+        if (btn) btn.disabled = false;
+    };
 }
 
 async function confirmSelection() {
     const checked = document.querySelectorAll('.article-checkbox:checked');
-    const ids = Array.from(checked).map(cb => cb.value);
-    // Deduplicate (article may appear in both tabs)
-    const uniqueIds = [...new Set(ids)];
+    const uniqueIds = [...new Set(Array.from(checked).map(cb => cb.value))];
 
     if (uniqueIds.length === 0) {
-        alert('최소 1개 이상의 기사를 선택해주세요.');
+        await UI.alert('기사를 하나 이상 골라 주세요.', { mood: 'think' });
         return;
     }
-
+    const btn = document.getElementById('btn-confirm-select');
+    btn.disabled = true;
+    btn.classList.add('is-busy');
     try {
         const res = await fetch(`/api/select/${SESSION_ID}`, {
             method: 'POST',
@@ -165,12 +312,17 @@ async function confirmSelection() {
         });
         const data = await res.json();
         if (data.status === 'selected') {
-            // Start generation
+            WaitUX.askNotifyPermission();
+            clawdSay('cheer', { text: `${uniqueIds.length}개, 만들러 갈게요!` });
             await fetch(`/api/generate/${SESSION_ID}`, { method: 'POST' });
             window.location.href = `/progress/${SESSION_ID}`;
+            return;
         }
+        throw new Error(data.detail || '선택을 저장하지 못했어요');
     } catch (e) {
-        alert('오류: ' + e.message);
+        btn.disabled = false;
+        btn.classList.remove('is-busy');
+        UI.alert('오류: ' + e.message, { mood: 'sad' });
     }
 }
 </script>

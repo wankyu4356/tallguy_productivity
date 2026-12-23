@@ -1,0 +1,82 @@
+# Everything that only a real Windows can answer, and the installer people get.
+#
+#   tests     the test suite on Windows Python
+#   app       build the installer, then play the app's life through on this
+#             machine: install, daily run by the Task Scheduler, update, a failed
+#             update, removal (tools/windows_check.py)
+#
+# Nothing is published from here: the installer that passed is kept with the run,
+# under "installer".
+name: Windows
+
+on:
+  push:
+    branches: ["main", "claude/thevel-news-clipper-Vp1qK"]
+    paths:
+      - "app/**"
+      - "tests/**"
+      - "tools/**"
+      - "installer/**"
+      - "launcher.py"
+      - "build_exe.py"
+      - "thebell_clipper.spec"
+      - "requirements*.txt"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -q -r requirements.txt
+      - name: Test suite
+        run: python -m pytest -q --no-header
+        env:
+          PYSTRAY_BACKEND: dummy
+
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -q -r requirements.txt -r requirements-build.txt
+      - name: Build
+        run: python tools/windows_check.py build
+      - name: Install, run, update, remove
+        run: python tools/windows_check.py try
+      - name: As an ordinary user
+        if: ${{ !cancelled() }}
+        run: python tools/windows_check.py guest
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: check
+          path: |
+            build/check/shots
+            build/check/logs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist/TheBellNewsClipper_Setup_*.exe
+          compression-level: 0

@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, time
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 import holidays
@@ -8,14 +9,36 @@ CLIPPING_HOUR = 10  # 오전 10시 기준
 
 
 def get_kr_holidays(year: int | None = None) -> holidays.HolidayBase:
-    if year is None:
-        year = datetime.now(KST).year
+    return _kr_holidays(year if year is not None else datetime.now(KST).year)
+
+
+@lru_cache(maxsize=8)
+def _kr_holidays(year: int) -> holidays.HolidayBase:
+    """Building the calendar takes a moment, and the tray asks all day long."""
     return holidays.KR(years=[year - 1, year, year + 1])
 
 
+def _dates(csv: str) -> set:
+    out = set()
+    for part in (csv or "").replace(";", ",").split(","):
+        try:
+            out.add(datetime.strptime(part.strip(), "%Y-%m-%d").date())
+        except ValueError:
+            continue
+    return out
+
+
 def is_business_day(dt: datetime) -> bool:
+    """Weekday and not a holiday. The packaged calendar cannot know a holiday
+    declared after the build, so EXTRA_HOLIDAYS / EXTRA_WORKDAYS override it."""
+    from app.config import settings
+    day = dt.date()
+    if day in _dates(settings.EXTRA_WORKDAYS):
+        return True
+    if day in _dates(settings.EXTRA_HOLIDAYS):
+        return False
     kr_holidays = get_kr_holidays(dt.year)
-    return dt.weekday() < 5 and dt.date() not in kr_holidays
+    return dt.weekday() < 5 and day not in kr_holidays
 
 
 def previous_business_day(dt: datetime) -> datetime:
