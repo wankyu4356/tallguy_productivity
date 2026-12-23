@@ -119,6 +119,7 @@ class Pet:
         self._way = 0
         self._dizzy = False
         self._clicks: deque[float] = deque(maxlen=12)
+        self._doubled = -99_999.0
         self._rub = 0.0
         self._rub_at: tuple[int, int, float] | None = None
         self._petted = -99_999.0
@@ -887,7 +888,8 @@ class Pet:
             self._open(self.url)
             self._opened()
             return
-        if double and self.url:
+        if double and self.url and now - self._doubled > 8000:      # but poking on and on opens no more of them
+            self._doubled = now
             self._open(self.url)
             return
         lately = len([t for t in self._clicks if now - t < 5000])

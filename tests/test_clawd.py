@@ -337,6 +337,17 @@ def test_clicking_him_is_fun_and_too_much_of_it_is_not():
     assert c.prefs["pokes"] == 10 and not c.pages
 
 
+def test_two_quick_clicks_while_he_works_open_the_page_and_more_of_them_no_more_pages():
+    c = Clawd().out()
+    c.work("crawl", run="a", url="http://x/progress/a")
+    for n in range(9):
+        c.press(c.middle, c.ground - 10)
+        c.release(c.middle, c.ground - 10)
+        c.live(0.2)
+        assert len(c.pages) == (n > 0)
+    assert c.pages == ["http://x/progress/a"]
+
+
 def test_when_a_person_is_needed_he_waits_and_a_click_opens_the_page():
     c = Clawd().out()
     c.work("classify", run="a")

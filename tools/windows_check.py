@@ -457,6 +457,16 @@ def desktop_clawd() -> None:
         time.sleep(0.4)
         return at()
 
+    def used() -> float:
+        """The processor time he has had so far, in seconds."""
+        k32 = ctypes.WinDLL("kernel32")
+        k32.OpenProcess.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(k32.OpenProcess(0x1000, False, next((n for n, line in processes() if "--clawd" in line), 0)))
+        times = [ctypes.c_ulonglong() for _ in range(4)]                # began, ended, kernel, user
+        k32.GetProcessTimes(handle, *map(ctypes.byref, times))
+        k32.CloseHandle(handle)
+        return (times[2].value + times[3].value) / 1e7
+
     status, view = app.call("/api/clawd")
     ok("he could come, and has not yet", view.get("possible") and not view["out"] and not him(), view)
     began = time.time()
@@ -510,7 +520,11 @@ def desktop_clawd() -> None:
     note("auto.lock", {"pid": os.getpid(), "started": time.time()})
     note("progress.json", {"pid": os.getpid(), "stage": "crawl", "label": "", "detail": "Deal - 인수", "percent": 20})
     ok("he comes by himself when there is work", him(25), (processes(), tail()))
+    before, began = used(), time.time()
     screen.film("clawd_6_works", 12)
+    share = (used() - before) / (time.time() - began) * 100
+    print(f"        {share:.1f} % of one processor while he works")
+    ok("he costs the computer next to nothing", 0 < share < 25, share)
     note("progress.json", {"pid": os.getpid(), "stage": "classify", "label": "", "detail": "", "percent": 88})
     screen.film("clawd_7_sorts", 6)
     note("last_run.json", {"status": "delivered", "finished": now().astimezone().isoformat(), "counts": {"fetched": 14}})
