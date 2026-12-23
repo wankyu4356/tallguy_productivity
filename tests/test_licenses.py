@@ -21,8 +21,13 @@ def test_a_build_carries_the_licence_of_everything_in_it():
                      "나눔글꼴", "Galmuri", "Newsreader", "Sortable"]
     assert f"\nanthropic {metadata.version('anthropic')}\n" in text and licenses.NO_TEXT not in text
     assert "Reserved Font Name Nanum" in text and "All contributors to Sortable" in text
-    # The Apache licence comes with several of them; once is enough.
-    assert text.count("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION") <= 3
+
+
+def test_a_text_that_several_bring_is_printed_once(monkeypatch):
+    monkeypatch.setattr(licenses, "texts", lambda package: [("LICENSE", "word for word the same")])
+    first, _, rest = licenses.collect(["anthropic", "selenium"]).partition("word for word the same")
+    assert "\nanthropic " in first and "word for word the same" not in rest
+    assert f"[LICENSE] anthropic {metadata.version('anthropic')}의 LICENSE에 있는 글과 같습니다" in rest
 
 
 def test_one_that_came_without_its_licence_is_named(monkeypatch):
