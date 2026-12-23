@@ -8,6 +8,7 @@ it again while it runs just opens the browser on the running copy.
     --background   start in the tray without opening the browser (sign-in)
     --console      the old way: server in this console window, no tray
     --update       look for a newer version and install it (Start menu)
+    --clawd        Clawd on the desktop, by himself (the app starts him: app/clawd/)
     --quit         close the running copy (the installer does this)
     --uninstall    take away what lies outside the app's folder (the uninstaller does this)
 
@@ -136,18 +137,34 @@ def _update() -> int:
         return 1
 
 
+def _send_clawd_home() -> None:
+    """He runs from the same files, which are about to be replaced or removed."""
+    try:
+        from app.clawd import companion
+        companion.Companion().close()
+    except Exception:
+        traceback.print_exc()
+
+
 def main() -> int:
     argv = sys.argv[1:]
     if "--update" in argv:
         return _update()
+    if "--clawd" in argv:
+        from app.clawd import desktop
+        return desktop.main()
     if "--quit" in argv:
         from app.utils import instance
-        return {"": 0, "busy": 2}.get(instance.close_running(), 1)
+        left = instance.close_running()
+        if not left:
+            _send_clawd_home()
+        return {"": 0, "busy": 2}.get(left, 1)
     if "--uninstall" in argv:
         # The uninstaller waits for this to end: nothing may keep it waiting.
         limit = threading.Timer(60, os._exit, (1,))
         limit.daemon = True
         limit.start()
+        _send_clawd_home()
         try:
             from app.utils import farewell
             farewell.leave(purge="--purge" in argv)

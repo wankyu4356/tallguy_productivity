@@ -12,7 +12,8 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.models.schemas import SessionState
-from app.routers import (auto as auto_router, clipper, health, report, setup as setup_router,
+from app.clawd import companion
+from app.routers import (auto as auto_router, clawd as clawd_router, clipper, health, report, setup as setup_router,
                          update as update_router)
 from app.services import claude_models
 from app.services.browser import BrowserManager
@@ -88,9 +89,12 @@ async def lifespan(app: FastAPI):
 
     from app.auto import daily
     watchers = [asyncio.create_task(w()) for w in (claude_models.watch, daily.watch, update_router.watch)]
+    him = companion.begin(url, lambda: sessions) if companion.possible() else None
     yield
     for w in watchers:
         w.cancel()
+    if him:
+        await asyncio.to_thread(him.close)
     await browser_manager.stop()
     logger.info("Application stopped")
 
@@ -116,6 +120,7 @@ async def ping():
 
 app.include_router(setup_router.router)
 app.include_router(auto_router.router)
+app.include_router(clawd_router.router)
 app.include_router(update_router.router)
 app.include_router(report.router)
 app.include_router(clipper.router)
