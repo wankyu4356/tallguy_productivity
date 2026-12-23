@@ -12,8 +12,10 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
 APP_ID = "TheBellNewsClipper"
 _MUTEX_NAME = "Local\\TheBellNewsClipper.app"
@@ -92,6 +94,54 @@ def _answers(port: int, pid: int | None) -> bool:
         return body.get("app") == APP_ID and (pid is None or body.get("pid") == pid)
     except Exception:
         return False
+
+
+# --- closing it --------------------------------------------------------------
+_quit: Callable[[], None] | None = None
+
+
+def on_quit(fn: Callable[[], None]) -> None:
+    """launcher.py says how this copy is closed."""
+    global _quit
+    _quit = fn
+
+
+def can_quit() -> bool:
+    return _quit is not None
+
+
+def quit_app() -> None:
+    if _quit is not None:
+        _quit()
+
+
+def close_running(timeout: float = 30.0) -> str:
+    """Ask the running copy to close and wait until it has. "" when none is
+    left, "busy" when it is in the middle of a clipping, "stuck" when it
+    does not answer or does not close."""
+    lock = acquire()
+    if lock is not None:
+        lock.release()
+        return ""
+    url = running_url(wait=5)
+    if url is None:
+        return "stuck"
+    request = urllib.request.Request(f"{url}/api/app/quit", data=b"{}", method="POST",
+                                     headers={"Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(request, timeout=10).close()
+    except urllib.error.HTTPError as e:
+        return "busy" if e.code == 409 else "stuck"
+    except OSError:
+        return "stuck"
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(0.3)
+        lock = acquire()
+        if lock is not None:
+            lock.release()
+            return ""
+    return "stuck"
 
 
 def running_url(wait: float = 0.0) -> str | None:

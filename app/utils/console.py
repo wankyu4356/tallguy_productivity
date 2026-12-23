@@ -76,11 +76,7 @@ def borrow_caller_console() -> bool:
     scheduled task has no console anywhere up the chain, and that is fine.
     """
     if has_console():
-        # Sent to a file or a pipe, output is in the PC's own code page, where
-        # a character it lacks ("—" in cp949) would end the program.
-        for stream in (sys.stdout, sys.stderr):
-            if hasattr(stream, "reconfigure"):
-                stream.reconfigure(errors="replace")
+        _forgive_missing_characters()
         return True
     if sys.platform != "win32":
         _to_null()
@@ -114,6 +110,7 @@ def borrow_caller_console() -> bool:
 def send_to_log(log_dir: Path) -> Path | None:
     """For the tray app: anything printed lands in <log_dir>/console.log."""
     if has_console():
+        _forgive_missing_characters()
         return None
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -127,6 +124,14 @@ def send_to_log(log_dir: Path) -> Path | None:
     except OSError:
         _to_null()
         return None
+
+
+def _forgive_missing_characters() -> None:
+    """Sent to a file or a pipe, output is in the PC's own code page, where a
+    character it lacks ("—" in cp949) would end the program."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
 
 
 def _to_null() -> None:

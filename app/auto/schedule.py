@@ -177,7 +177,23 @@ def _registered_target(name: str = TASK_RUN) -> Path | None:
         return None
     command = html.unescape(found.group(1)).strip().strip('"')
     more = re.search(r"<Arguments>(.*?)</Arguments>", xml, re.S)
-    return procs.target_of(f'"{command}" {html.unescape(more.group(1)) if more else ""}')
+    target = procs.target_of(f'"{command}" {html.unescape(more.group(1)) if more else ""}')
+    mine = this_copy()
+    return mine if target and str(target) == _as_printed(str(mine)) else target
+
+
+def this_copy() -> Path | None:
+    """The copy of the app that is running, as a task would name it."""
+    return procs.target_of(procs.quoted(procs.self_command()))
+
+
+def _as_printed(text: str) -> str:
+    """schtasks prints a character its code page lacks as "?": a Korean folder
+    name, on a Windows that is not Korean."""
+    try:
+        return text.encode("oem", "replace").decode("oem")
+    except LookupError:                 # not Windows
+        return text
 
 
 # --- the tasks --------------------------------------------------------------------
@@ -333,8 +349,7 @@ def sync() -> None:
     if not available():
         return
     data = info()
-    mine = procs.target_of(procs.quoted(procs.self_command()))
-    target = _registered_target()
+    mine, target = this_copy(), _registered_target()
     if "enabled" not in data:
         # Before 1.0 the Task Scheduler was the only one to know.
         if target is None or (target != mine and target.exists()):

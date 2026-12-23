@@ -43,6 +43,26 @@ def _test_client_is_local(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def font_search(monkeypatch):
+    """A report would pick up fonts from this computer's Downloads folder. The
+    value is the search itself, for the tests about it."""
+    from app.services import brand_fonts
+    search = brand_fonts._candidates
+    monkeypatch.setattr(brand_fonts, "_candidates", lambda: [])
+    return search
+
+
+@pytest.fixture(autouse=True)
+def _updates_stay_here(monkeypatch, tmp_path_factory):
+    """No test asks GitHub for a new version, or notes one in this folder."""
+    from app.utils import updater
+    folder = tmp_path_factory.mktemp("update") / "update"
+    monkeypatch.setattr(updater, "folder", lambda: folder)
+    monkeypatch.setenv("CLIPPER_UPDATE_SOURCE", "http://127.0.0.1:9/releases.json")     # nobody there
+    updater._job.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_credential_store(monkeypatch):
     """On Windows, secrets would go into the real Credential Manager: a test's
     made-up password over the developer's own. Tests keep them in .env."""

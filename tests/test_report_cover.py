@@ -5,7 +5,6 @@ Covers: the cover page itself, how the merged PDF is put together around it
 laid over article pages, the Word background, the serif fallback, and the
 build step that converts Anthropic Serif for the exe.
 """
-import importlib.util
 import io
 import zipfile
 from pathlib import Path
@@ -17,7 +16,7 @@ from pypdf import PdfReader
 from reportlab.pdfgen.canvas import Canvas
 
 from app.models.schemas import ArticleInfo, ArticleWithContent, ClassifiedOutput
-from app.services import report_cover, report_fonts, taxonomy
+from app.services import brand_fonts, report_cover, report_fonts, taxonomy
 from app.services.docx_generator import generate_docx
 from app.services.pdf_merger import merge_pdfs
 
@@ -204,6 +203,7 @@ def test_report_fonts_prefer_the_brand_serif_when_the_build_has_it(tmp_path, mon
     base = _fake_static(tmp_path, brand)
     registered = []
     monkeypatch.setattr(report_fonts, "resource_path", lambda *parts: base / parts[-1])
+    monkeypatch.setattr(brand_fonts, "bundled", lambda: base / "brand")
     monkeypatch.setattr(report_fonts, "_register", lambda name, path: registered.append(name) or True)
     report_fonts.reset()
     try:
@@ -217,9 +217,7 @@ def test_report_fonts_prefer_the_brand_serif_when_the_build_has_it(tmp_path, mon
 
 
 def test_bundled_newsreader_is_used_without_the_brand_files(tmp_path, monkeypatch):
-    real = report_fonts.resource_path
-    monkeypatch.setattr(report_fonts, "resource_path",
-                        lambda *parts: tmp_path / "none" if parts[-1] == "brand" else real(*parts))
+    monkeypatch.setattr(brand_fonts, "bundled", lambda: tmp_path / "none")
     report_fonts.reset()
     try:
         fonts = report_fonts.get()
@@ -231,15 +229,8 @@ def test_bundled_newsreader_is_used_without_the_brand_files(tmp_path, monkeypatc
 
 
 # ---------------------------------------------------------------------------
-# Build step: Anthropic Serif into the exe
+# Anthropic Serif, from wherever this computer has it
 # ---------------------------------------------------------------------------
-
-def _brand_fonts():
-    spec = importlib.util.spec_from_file_location("brand_fonts", ROOT / "tools" / "brand_fonts.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
 
 def _cff_font(family: str = "Test Serif") -> bytes:
     """A tiny OpenType font with CFF (cubic) outlines, like the shipped .otf files."""
@@ -270,7 +261,7 @@ def _cff_font(family: str = "Test Serif") -> bytes:
 
 
 def test_brand_font_names_are_recognised():
-    key_for = _brand_fonts().key_for
+    key_for = brand_fonts.key_for
     assert key_for("AnthropicSerif-Display-Regular-Static.otf") == ("display", "regular")
     assert key_for("fonts/Anthropic Serif Text Medium.otf") == ("text", "medium")
     assert key_for("AnthropicSerif-Text-Regular.ttf") == ("text", "regular")
@@ -284,7 +275,7 @@ def test_cff_fonts_are_converted_to_truetype_reportlab_can_embed(tmp_path):
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
-    converted = _brand_fonts().to_truetype(_cff_font())
+    converted = brand_fonts.to_truetype(_cff_font())
     font = FTFont(io.BytesIO(converted))
     assert "glyf" in font and "CFF " not in font
     path = tmp_path / "converted.ttf"
@@ -297,34 +288,61 @@ def test_cff_fonts_are_converted_to_truetype_reportlab_can_embed(tmp_path):
     assert PdfReader(str(tmp_path / "t.pdf")).pages[0].extract_text().strip() == "A"
 
 
-def test_prepare_takes_the_fonts_from_a_zip_and_skips_italics(tmp_path, monkeypatch):
-    bf = _brand_fonts()
-    monkeypatch.setattr(bf, "LOCAL", tmp_path / "no-local")
-    monkeypatch.setattr(bf, "ROOT", tmp_path / "no-root")
-    monkeypatch.setattr(Path, "home", lambda: tmp_path / "no-home")
-    archive = tmp_path / "Anthropic-Serif-fonts.zip"
-    with zipfile.ZipFile(archive, "w") as z:
+@pytest.fixture
+def own_pc(tmp_path, monkeypatch, font_search):
+    """An installed app in tmp_path/app, nothing else on the computer."""
+    (tmp_path / "app").mkdir()
+    monkeypatch.setattr(brand_fonts, "_candidates", font_search)
+    monkeypatch.setattr(brand_fonts, "is_frozen", lambda: True)
+    monkeypatch.setattr(brand_fonts, "app_dir", lambda: tmp_path / "app")
+    monkeypatch.setattr(brand_fonts, "data_path", lambda *parts: tmp_path.joinpath("app", *parts))
+    monkeypatch.setattr(brand_fonts, "bundled", lambda: tmp_path / "bundle")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    return tmp_path
+
+
+def _font_zip(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as z:
         for name in ("AnthropicSerif-Display-Regular-Static.otf", "AnthropicSerif-Text-Regular-Static.otf",
                      "AnthropicSerif-Text-Medium-Static.otf", "AnthropicSerif-Text-RegularItalic-Static.otf"):
             z.writestr(f"Anthropic Serif/{name}", _cff_font())
-    out, said = tmp_path / "brand", []
-    written = bf.prepare([archive], out=out, log=said.append)
-    assert sorted(written) == sorted(bf.WANTED.values())
-    assert sorted(p.name for p in out.iterdir()) == sorted(bf.WANTED.values())
-    assert "3개" in said[-1]
 
 
-def test_prepare_without_fonts_leaves_the_build_on_newsreader(tmp_path, monkeypatch):
-    bf = _brand_fonts()
-    monkeypatch.setattr(bf, "LOCAL", tmp_path / "no-local")
-    monkeypatch.setattr(bf, "ROOT", tmp_path / "no-root")
-    monkeypatch.setattr(Path, "home", lambda: tmp_path / "no-home")
+def test_the_fonts_come_from_a_zip_in_downloads_and_stay_beside_the_app(own_pc):
+    _font_zip(own_pc / "home" / "Downloads" / "Anthropic-Serif-fonts.zip")
     said = []
-    assert bf.prepare([], out=tmp_path / "brand", log=said.append) == []
-    assert not (tmp_path / "brand").exists()
-    assert any("Newsreader" in line for line in said)
+    folder = brand_fonts.keep(said.append)
+    assert folder == own_pc / "app" / "fonts" and "3개" in said[-1]
+    assert sorted(p.name for p in folder.iterdir()) == sorted(brand_fonts.WANTED.values())
+    (own_pc / "home" / "Downloads" / "Anthropic-Serif-fonts.zip").unlink()
+    assert brand_fonts.keep(said.append) == folder and len(said) == 1
+
+
+def test_an_update_without_the_fonts_does_not_take_them_away(own_pc):
+    (own_pc / "bundle").mkdir()
+    for name in brand_fonts.WANTED.values():
+        (own_pc / "bundle" / name).write_bytes(b"font")
+    folder = brand_fonts.keep()
+    for name in brand_fonts.WANTED.values():
+        (own_pc / "bundle" / name).unlink()             # the next version comes without
+    assert brand_fonts.keep() == folder and (folder / "AnthropicSerif-Text-Medium.ttf").read_bytes() == b"font"
+
+
+def test_without_the_fonts_nothing_is_made_up(own_pc):
+    folder = brand_fonts.keep()
+    assert not folder.exists()
+
+
+def test_a_broken_zip_is_passed_over(own_pc):
+    (own_pc / "app" / "fonts_local").mkdir()
+    (own_pc / "app" / "fonts_local" / "fonts.zip").write_bytes(b"not a zip")
+    _font_zip(own_pc / "app" / "anthropic-serif.zip")
+    said = []
+    assert brand_fonts._complete(brand_fonts.keep(said.append))
+    assert "fonts.zip" in said[0]
 
 
 def test_brand_fonts_are_never_committed():
     ignore = (ROOT / ".gitignore").read_text(encoding="utf-8").split()
-    assert "fonts_local/" in ignore and "app/static/fonts/brand/" in ignore
+    assert {"fonts_local/", "/fonts/", "app/static/fonts/brand/"} <= set(ignore)

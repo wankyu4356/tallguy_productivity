@@ -1,8 +1,7 @@
 """Typefaces for the report's cover and contents pages.
 
-Latin headings and numbers use Anthropic Serif when the build carries it
-(app/static/fonts/brand, filled by tools/brand_fonts.py at build time, never
-committed), otherwise the bundled Newsreader (SIL Open Font License 1.1,
+Latin headings and numbers use Anthropic Serif where this computer has it
+(brand_fonts.py), otherwise the bundled Newsreader (SIL Open Font License 1.1,
 app/static/fonts/serif). Hangul always uses the bundled Nanum Barun Gothic:
 neither serif has Korean letters.
 """
@@ -14,6 +13,7 @@ from dataclasses import dataclass
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
+from app.services import brand_fonts
 from app.utils.logging import get_logger
 from app.utils.paths import resource_path
 
@@ -56,7 +56,11 @@ def _load() -> ReportFonts:
     from app.services.pdf_merger import _register_fonts   # pdf_merger imports the cover module
 
     sans, sans_bold = _register_fonts()
-    brand_dir = resource_path("app", "static", "fonts", "brand")
+    try:
+        brand_dir = brand_fonts.keep(logger.info)
+    except Exception as e:      # a nicety: the report goes on without it
+        logger.warning(f"Anthropic Serif를 준비하지 못했습니다: {type(e).__name__}: {e}")
+        brand_dir = brand_fonts.bundled()
     serif_dir = resource_path("app", "static", "fonts", "serif")
     use_brand = (brand_dir / _FILES["display"][0]).exists()
     chosen: dict[str, str] = {}

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import re
 import sys
+from pathlib import Path
 
 from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -19,6 +20,7 @@ from pydantic import BaseModel
 
 from app.config import DEFAULT_CLAUDE_MODEL, reload_settings, settings
 from app.services import claude_models, cost_estimate, device_key, folder_picker, sections, taxonomy
+from app.utils import updater
 from app.utils.logging import get_logger
 from app.utils.paths import app_dir, env_file
 from app.utils.templating import create_templates
@@ -178,6 +180,7 @@ def _page_context() -> dict:
         "industry_catalog": taxonomy.catalog(),
         "section_groups": sections.overview(),
         "is_windows": sys.platform == "win32",
+        "release_page": updater.PAGE,
         "env_path": str(env_file()),
         "app_dir": str(app_dir()),
     }
@@ -287,6 +290,57 @@ async def pick_folder(request: Request, body: PickFolderRequest):
 def deliver_writable(path: str) -> bool:
     from app.auto import deliver
     return deliver.writable(path)
+
+
+# --- a copy of the app used here before -----------------------------------------
+
+@router.get("/api/setup/older")
+async def older_copies():
+    from app.services import older_copy
+    return {"ok": True, "found": await asyncio.to_thread(older_copy.find)}
+
+
+@router.post("/api/setup/older/pick")
+async def pick_older_copy(request: Request, body: PickFolderRequest):
+    """Let the person point at the folder of the older copy."""
+    from app.services import older_copy
+    host = request.client.host if request.client else ""
+    if host not in _LOCAL:
+        return _bad("폴더 고르기는 이 PC에서 연 화면에서만 쓸 수 있어요.", 403)
+    result = await run_in_threadpool(folder_picker.pick, "전에 쓰던 더벨 News Clipper가 있는 폴더를 골라 주세요.",
+                                     body.start.strip()[:400])
+    if result.status != "picked":
+        return JSONResponse({"ok": result.status == "cancelled", "status": result.status, "message": result.message},
+                            status_code=409 if result.status == "busy" else 200)
+    about = await asyncio.to_thread(older_copy.look, Path(result.path))
+    if about is None:
+        return _bad("이 폴더에는 가져올 설정이 없어요. 실행 파일(TheBellNewsClipper.exe)이 있던 폴더를 골라 주세요.")
+    return {"ok": True, "status": "picked", "found": [about]}
+
+
+class OlderCopyRequest(BaseModel):
+    path: str
+
+
+@router.post("/api/setup/older/bring")
+async def bring_older_copy(body: OlderCopyRequest):
+    """Take over the settings and records of the copy in this folder."""
+    from app.services import older_copy
+    folder = Path(body.path)
+    if not folder.is_absolute() or await asyncio.to_thread(older_copy.describe, folder) is None:
+        return _bad("그 폴더에서 설정을 찾지 못했어요. 폴더를 다시 골라 주세요.")
+    try:
+        if (folder / ".env").is_file():
+            save_values(await asyncio.to_thread(older_copy.read_env, folder))
+        done = await asyncio.to_thread(older_copy.bring_records, folder)
+    except OSError as e:
+        logger.error(f"[가져오기] 실패: {type(e).__name__}: {e}")
+        return _bad(f"가져오는 중에 문제가 생겼어요 ({e.strerror or type(e).__name__}). 다시 해 주세요.", 500)
+    done["brought"].insert(0, "설정")
+    done["brought"] += await asyncio.to_thread(older_copy.take_over, folder)
+    logger.info(f"[가져오기] {folder} | {', '.join(done['brought'])}"
+                + (f" | 못 가져옴: {', '.join(done['left'])}" if done["left"] else ""))
+    return {"ok": True, **done, "onboarded": settings.ONBOARDED and settings.is_configured}
 
 
 # --- thebell device key ------------------------------------------------------

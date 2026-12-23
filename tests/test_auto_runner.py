@@ -379,6 +379,8 @@ def clocked(world, monkeypatch):
     """The daily run is on since the Monday, set for `at`."""
     from app.auto import schedule
     monkeypatch.setattr(runner.preflight, "wait_for_network", lambda: world.calls.append("network"))
+    for name in ("ANTHROPIC_API_KEY", "THEBELL_ID", "THEBELL_PW"):
+        monkeypatch.setattr(settings, name, "x")
 
     def at(hhmm="10:10"):
         monkeypatch.setattr(settings, "AUTO_RUN_TIME", hhmm)
@@ -393,6 +395,14 @@ def _on(day, hour, minute=0):
 
 async def _clock(now):
     return await runner.run(runner.RunOptions(now=now, scheduled=True))
+
+
+async def test_without_an_account_a_clock_start_says_so_at_once(clocked, monkeypatch):
+    world = clocked()
+    monkeypatch.setattr(settings, "THEBELL_ID", "")
+    monkeypatch.setattr(runner.preflight, "run", lambda: [G.Gate("더벨 계정", False, "없음")])
+    r = await _clock(_on(17, 10, 10))
+    assert r.status == "failed" and "더벨 계정" in r.reasons[0] and "network" not in world.calls
 
 
 async def test_a_clock_start_waits_for_the_network_and_delivers(clocked):

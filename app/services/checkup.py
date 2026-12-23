@@ -155,6 +155,21 @@ def find_edge() -> tuple[Path | None, str]:
     return None, ""
 
 
+def _app_version() -> Check:
+    from app.utils import updater
+
+    name, href = "앱 버전", "/setup#update"
+    s = updater.status()
+    if s["available"] and s["kind"] != "source":
+        return Check("version", "이 PC", name, WARN, f"{s['version']} · 새 버전 {s['latest']['version']}이 나왔어요",
+                     "설정의 업데이트에서 한 번에 바꿀 수 있어요.", href)
+    detail = {"installed": s["version"], "portable": f"{s['version']} · 설치하지 않은 실행 파일",
+              "source": f"{s['version']} · 소스로 실행 중"}[s["kind"]]
+    if s["error"]:
+        return Check("version", "이 PC", name, INFO, f"{detail} · 새 버전 확인 실패: {s['error']}", href=href)
+    return Check("version", "이 PC", name, OK, detail + (" · 최신" if s["checked_at"] else ""), href=href)
+
+
 def _edge() -> Check:
     exe, version = find_edge()
     if exe:
@@ -305,7 +320,7 @@ def _online() -> list[Check]:
 
 
 _CHECKS = (_claude, _model, _thebell_account, _device, _watchlist, _coverage, _pick_count,
-           _edge, _output, _archive, _delivery, _settings_file,
+           _app_version, _edge, _output, _archive, _delivery, _settings_file,
            _schedule, _autostart, _notify, _last_run)
 
 

@@ -70,8 +70,8 @@ if errorlevel 1 ( echo [문제] 의존성 설치 실패. 인터넷 확인. & pau
 if errorlevel 1 ( echo [문제] 빌드 도구 설치 실패. & pause & exit /b 1 )
 echo.
 
-REM ---- 4. 빌드 (하드닝: 소스 없이 바이트코드만) ------------------------
-echo [4/4] 실행 파일 빌드 중... ^(수 분 소요, 창을 닫지 마세요^)
+REM ---- 4. 빌드 (설정과 기록이 있을 수 있는 dist 폴더는 지우지 않습니다) --
+echo [4/4] 설치 파일 만드는 중... ^(수 분 소요, 창을 닫지 마세요^)
 echo.
 "%VENV_PY%" "%REPO%build_exe.py" --clean
 if errorlevel 1 (
@@ -83,7 +83,10 @@ if errorlevel 1 (
 
 echo.
 echo ============================================================
-echo   완료!  dist 폴더에 TheBellNewsClipper.exe 가 생겼습니다.
+echo   완료!  만든 파일은 dist 폴더에 있습니다.
+echo.
+echo   TheBellNewsClipper_Setup_버전.exe 를 더블클릭하면 설치할 폴더를
+echo   고를 수 있습니다. 쓰던 설정은 처음 열리는 화면에서 가져옵니다.
 echo ============================================================
 if exist "%REPO%dist" start "" "%REPO%dist"
 pause

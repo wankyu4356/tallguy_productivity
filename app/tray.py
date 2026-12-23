@@ -152,6 +152,7 @@ class Tray:
         self._daily = daily or _daily_run
         self._run: dict | None = None       # the unattended run going on now
         self._next = ""                     # when the next one is, in words
+        self._newer = ""                    # a version to update to
         self._focus = "/"
         self._badge: str | None = None
         self._status = "대기 중"
@@ -170,6 +171,8 @@ class Tray:
             P.MenuItem(lambda item: f"상태: {self._status}", None, enabled=False),
             P.MenuItem(lambda item: f"다음 자동 클리핑: {self._next}", None, enabled=False,
                        visible=lambda item: bool(self._next)),
+            P.MenuItem(lambda item: f"새 버전 {self._newer} 설치…", self._open_update,
+                       visible=lambda item: bool(self._newer)),
             P.Menu.SEPARATOR,
             P.MenuItem("앱 폴더 열기", self._open_app_dir),
             P.MenuItem("로그 폴더 열기", self._open_logs),
@@ -187,6 +190,9 @@ class Tray:
             self._badge = None
             self._show_frame("idle", None)
         webbrowser.open(self.base_url + path)
+
+    def _open_update(self) -> None:
+        webbrowser.open(f"{self.base_url}/setup#update")
 
     def _open_app_dir(self) -> None:
         from app.utils.paths import app_dir
@@ -314,6 +320,18 @@ class Tray:
                                           reason=(last.get("reasons") or ["앱에서 확인해 주세요."])[0][:150])
                     + (f"\n{again}쯤 다시 해볼게요." if again else ""))
 
+    def poll_update(self) -> None:
+        """Bring up a new version once; it stays in the menu until installed."""
+        from app.utils import updater
+        s = updater.status()
+        newer = s["latest"]["version"] if s["available"] and s["kind"] != "source" else ""
+        if newer != self._newer:
+            self._newer = newer
+            self.icon.update_menu()
+        if newer and updater.first_word(newer):
+            self._focus = "/setup#update"
+            self.notify("새 버전이 나왔어요", f"{newer} 버전으로 업데이트할 수 있어요. 눌러서 확인해 보세요.")
+
     def _watch(self) -> None:
         tick = 0
         while not self._stop.wait(0.5):
@@ -323,6 +341,11 @@ class Tray:
                     self.poll_daily()
                 except Exception as e:
                     logger.debug(f"자동 실행 상태 확인 실패: {e}")
+            if tick % 40 == 5:
+                try:
+                    self.poll_update()
+                except Exception as e:
+                    logger.debug(f"새 버전 확인 실패: {e}")
             try:
                 self.poll(tick)
             except Exception as e:

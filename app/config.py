@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     # Send the triage step through the Message Batches API (50% cheaper, but
     # results can take minutes to an hour). Only used by unattended runs.
     LLM_USE_BATCH: bool = False
+    # Look for a new version of this app by itself (the public release list on
+    # GitHub, app/utils/updater.py). It is never installed without a click.
+    UPDATE_CHECK: bool = True
     # Where the bug report page addresses its mail. Empty = the maintainer.
     BUG_REPORT_TO: str = ""
     # Won per US dollar for the cost estimate on the settings page.

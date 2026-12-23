@@ -29,6 +29,17 @@
     </a>
     {% endif %}
 
+    {% if update is defined and update %}
+    <a class="pending-review is-hint" href="/setup#update">
+        <span class="pending-review__tag">새 버전</span>
+        <span class="pending-review__body">
+            <strong>{{ update.version }} 버전이 나왔어요</strong>
+            <span>{{ update.notes[0] if update.notes else '설정과 기록은 그대로 두고 새 버전으로 바꿔요.' }}</span>
+        </span>
+        <span class="pending-review__go">업데이트하기 ▶</span>
+    </a>
+    {% endif %}
+
     <section class="daily" id="daily" aria-label="매일 자동 클리핑" hidden></section>
 
     {% if pending_review %}

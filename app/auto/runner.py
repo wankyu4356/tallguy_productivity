@@ -421,8 +421,8 @@ async def _pipeline(r: _Run) -> RunResult:
     r.ck = ck = ck if (ck and ck.stage != "done") else Checkpoint(date_from=date_from, date_to=date_to)
 
     _progress.begin(opts.dry_run)
-    if opts.scheduled:
-        _progress.stage("network")
+    if opts.scheduled and settings.ANTHROPIC_API_KEY and settings.has_thebell_credentials:
+        _progress.stage("network")          # without those, waiting would not help
         await asyncio.to_thread(preflight.wait_for_network)
     stopped = r.add(preflight.run())
     if stopped:

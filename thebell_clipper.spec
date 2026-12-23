@@ -1,26 +1,27 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for 더벨 News Clipper.
+"""PyInstaller spec for 더벨 News Clipper. build_exe.py runs it, in one of two forms:
 
-Hardened so the shipped binary does not carry readable Python source:
+    pyinstaller thebell_clipper.spec                a single file, TheBellNewsClipper.exe
+    pyinstaller thebell_clipper.spec -- --folder    the same as a folder, which the installer packs
+                                                    (it starts faster: nothing to unpack each time)
 
-* optimize=2   — bytecode is compiled with -OO; docstrings and asserts are
-                 stripped out of every module.
-* our package is stored pyc-only (module_collection_mode below), so no .py
-  files for the app's own code ever land in the bundle.
-* noarchive stays False, so modules live inside the packed archive rather than
-  as loose files next to the executable.
-* strip=True removes symbols from the bundled shared libraries.
-
-This stops "open the exe and read the code". It does NOT make the program
+The app's own code goes in as bytecode only, compiled with -OO (no docstrings,
+no asserts), inside the packed archive: no .py file of ours is in the result.
+That stops "open the exe and read the code". It does NOT make the program
 un-reverse-engineerable — nothing pure-Python can.
-
-Build with:  python build_exe.py       (or: pyinstaller thebell_clipper.spec)
 """
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH)
+WINDOWS = sys.platform == "win32"
+FOLDER = "--folder" in sys.argv
+NAME = "TheBellNewsClipper"
+
+sys.path.insert(0, str(ROOT))
+from app.version import VERSION  # noqa: E402
 
 # --- Bundled assets (these are meant to be readable: HTML, CSS, fonts) -----
 datas = [
@@ -32,9 +33,16 @@ for pkg in ("selenium", "reportlab", "docx", "openpyxl"):
         datas += collect_data_files(pkg)
     except Exception:
         pass
+# selenium brings its helper program for every system; one is enough.
+OTHERS = {"windows", "linux", "macos"} - {"windows" if WINDOWS else "macos" if sys.platform == "darwin" else "linux"}
+datas = [(src, dest) for src, dest in datas
+         if not (Path(src).name.startswith("selenium-manager") and Path(src).parent.name in OTHERS)]
 
 # --- Imports PyInstaller can't see through dynamic dispatch ----------------
-hiddenimports = [
+# Every module of ours, so that a new one can never be missing from a build.
+hiddenimports = [".".join(p.relative_to(ROOT).with_suffix("").parts)
+                 for p in sorted((ROOT / "app").rglob("*.py")) if p.name != "__init__.py"]
+hiddenimports += [
     "uvicorn.logging",
     "uvicorn.loops", "uvicorn.loops.auto", "uvicorn.loops.asyncio",
     "uvicorn.protocols",
@@ -43,26 +51,10 @@ hiddenimports = [
     "uvicorn.protocols.websockets", "uvicorn.protocols.websockets.auto",
     "uvicorn.lifespan", "uvicorn.lifespan.on",
     "anyio._backends._asyncio",
-    "app.routers.health", "app.routers.clipper", "app.routers.setup",
-    # Unattended run — imported inside launcher.main(), named here so a build
-    # can never ship without it.
-    "app.auto.cli", "app.auto.runner", "app.auto.state", "app.auto.gates",
-    "app.auto.notify", "app.auto.deliver", "app.auto.preflight", "app.auto.schedule",
-    "app.auto.daily", "app.routers.auto", "app.utils.local_only", "app.utils.procs",
-    "app.utils.secrets", "app.services.outputs", "app.services.learned",
-    "app.services.eval_store", "app.services.llm_usage", "app.services.prompts",
-    # Tray app (background run, first-run setup).
-    "app.tray", "app.utils.console", "app.utils.instance", "app.utils.autostart",
-    "app.services.device_key",
-    # UAMCO table of contents and the team's search-query workbook.
-    "app.services.taxonomy", "app.services.watchlist", "app.services.sections",
     "openpyxl", "et_xmlfile",
-    # Report look (cover, fonts) and the pages added for settings and support.
-    "app.services.report_cover", "app.services.report_fonts", "app.services.cost_estimate",
-    "app.services.checkup", "app.services.folder_picker", "app.services.bug_report",
-    "app.services.watchlist_template", "app.routers.report",
-    "app.services.claude_models", "app.services.model_trial",
     "pystray", "pystray._win32", "PIL.Image", "PIL.IcoImagePlugin", "PIL.PngImagePlugin",
+    # Makes Anthropic Serif usable in the PDF, where the computer has it.
+    "fontTools.pens.cu2quPen", "fontTools.pens.ttGlyphPen",
     # selenium >= 4.28 resolves webdriver.Edge lazily through importlib, so
     # these never show up in the import graph. Named explicitly so a failure
     # of collect_submodules below can't silently drop the browser.
@@ -79,54 +71,58 @@ hiddenimports = [
     "selenium.webdriver.support.expected_conditions",
 ]
 for pkg in ("pydantic", "pydantic_settings", "anthropic", "selenium", "pypdf", "docx",
-            "openpyxl"):
+            "openpyxl", "fontTools.ttLib"):
     try:
         hiddenimports += collect_submodules(pkg)
     except Exception as exc:  # keep building, but say what was skipped
         print(f"[spec] WARNING: collect_submodules({pkg!r}) failed: {exc}")
 
-icon_path = ROOT / "app" / "static" / "img" / "thebell.ico"
+
+def version_info():
+    """What Explorer shows under 속성 > 자세히, and what the installer reads."""
+    if not WINDOWS:
+        return None
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo, VarStruct, VSVersionInfo)
+    numbers = tuple(int(n) for n in VERSION.split(".")) + (0,)
+    return VSVersionInfo(
+        ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),
+        kids=[StringFileInfo([StringTable("041204B0", [           # Korean, Unicode
+            StringStruct("FileDescription", "더벨 News Clipper"),
+            StringStruct("ProductName", "더벨 News Clipper"),
+            StringStruct("FileVersion", VERSION),
+            StringStruct("ProductVersion", VERSION),
+            StringStruct("InternalName", NAME),
+            StringStruct("OriginalFilename", f"{NAME}.exe")])]),
+            VarFileInfo([VarStruct("Translation", [0x0412, 1200])])])
+
 
 a = Analysis(
     [str(ROOT / "launcher.py")],
     pathex=[str(ROOT)],
-    binaries=[],
     datas=datas,
     hiddenimports=hiddenimports,
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
     excludes=["tkinter", "matplotlib", "numpy", "pytest", "IPython", "test", "tests",
               "pystray._xorg", "pystray._gtk", "pystray._appindicator", "pystray._darwin"],
     noarchive=False,       # keep modules inside the packed archive
     optimize=2,            # -OO: strip docstrings + asserts from bytecode
 )
-
-# Ship the app's own code as bytecode only — never source.
-a.module_collection_mode = {"app": "pyz", "launcher": "pyz"}
-
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
-    name="TheBellNewsClipper",
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=True,             # strip symbols from bundled libs
-    upx=True,
-    upx_exclude=[],
-    runtime_tmpdir=None,
+icon = ROOT / "app" / "static" / "img" / "thebell.ico"
+look = dict(
+    name=NAME,
+    strip=not WINDOWS,      # Windows libraries don't survive it
+    upx=False,              # a packed exe is what virus scanners distrust
     # Windowed: the app lives in the system tray. Command-line flags
     # (--auto-status, ...) borrow the caller's console (app/utils/console.py).
     console=False,
     disable_windowed_traceback=True,   # don't dump tracebacks/paths to viewers
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon=str(icon_path) if icon_path.exists() else None,
+    icon=str(icon) if icon.exists() else None,
+    version=version_info(),
 )
+if FOLDER:
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, **look)
+    COLLECT(exe, a.binaries, a.datas, name=NAME, strip=look["strip"], upx=False)
+else:
+    exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], **look)

@@ -1,34 +1,31 @@
-#!/usr/bin/env python3
-"""Put Anthropic Serif inside the build, so the exe is the only file to hand out.
+"""Anthropic Serif for the report, from wherever this computer has it.
 
-Anthropic Serif is Anthropic's own typeface. It is not in this repository —
-the repository is public, so the font files would be redistributed — and
-without it the report's headings use the bundled Newsreader (SIL OFL).
+Anthropic Serif is Anthropic's own typeface. It is not in the repository or in
+the published installer (both are public, so the font files would be
+redistributed); without it the report's headings use the bundled Newsreader
+(SIL OFL). Whoever has the fonts puts them in one of these places:
 
-To build an exe that carries it, leave the fonts where this script looks and
-run 빌드.bat as usual (build_exe.py calls this before PyInstaller):
+  * fonts_local/ or fonts/ beside the app: the .zip as downloaded, or .otf/.ttf files
+  * the app's own folder or Downloads: a zip named like Anthropic-Serif*.zip
 
-  * fonts_local/ in the project folder: the .zip as downloaded, or .otf/.ttf files
-  * the project folder or your Downloads folder: a zip named like Anthropic-Serif*.zip
+They are taken in twice. A build puts them inside the executable
+(build_exe.py → app/static/fonts/brand/, ignored by git). The running app
+keeps its own set in fonts/ beside the executable, where an update to a
+published version, which comes without them, does not take them away.
 
 The PDF library embeds TrueType outlines only, so OpenType (CFF) fonts are
-converted here into app/static/fonts/brand/ (ignored by git). PyInstaller
-bundles that folder with the rest of app/static.
-
-Usage:  python tools/brand_fonts.py [font file or folder ...]
+converted here.
 """
 from __future__ import annotations
 
 import io
 import re
-import sys
+import shutil
 import zipfile
 from pathlib import Path
 from typing import Callable, Iterator
 
-ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "app" / "static" / "fonts" / "brand"
-LOCAL = ROOT / "fonts_local"
+from app.utils.paths import app_dir, data_path, is_frozen, resource_path
 
 # (optical size, weight) the report uses → the file name the app looks for
 # (app/services/report_fonts.py).
@@ -53,16 +50,12 @@ def key_for(name: str) -> tuple[str, str] | None:
     return key if key in WANTED else None
 
 
-def _candidates(extra: list[Path]) -> list[Path]:
+def _candidates() -> list[Path]:
     files: list[Path] = []
-    for place in extra:
-        if place.is_file():
-            files.append(place)
-        elif place.is_dir():
+    for place in (app_dir() / "fonts_local", app_dir() / "fonts"):
+        if place.is_dir():
             files += sorted(p for p in place.iterdir() if p.suffix.lower() in (".zip", ".otf", ".ttf"))
-    if LOCAL.is_dir():
-        files += sorted(p for p in LOCAL.iterdir() if p.suffix.lower() in (".zip", ".otf", ".ttf"))
-    for place in (ROOT, Path.home() / "Downloads"):
+    for place in (app_dir(), Path.home() / "Downloads"):
         if place.is_dir():
             files += sorted(p for p in place.iterdir() if p.is_file() and _ZIP_NAME.search(p.name))
     return files
@@ -141,39 +134,51 @@ def to_truetype(data: bytes) -> bytes:
     return out.getvalue()
 
 
-def prepare(sources: list[Path] | None = None, out: Path = OUT,
-            log: Callable[[str], None] = print) -> list[str]:
-    """Convert the Anthropic Serif fonts found into `out`; returns the files written."""
+def convert(out: Path, log: Callable[[str], None]) -> list[str]:
+    """Put the Anthropic Serif fonts found on this computer into `out`, ready
+    for the PDF. Returns the files written."""
     found: dict[tuple[str, str], tuple[bytes, str]] = {}
-    for path in _candidates(list(sources or [])):
+    for path in _candidates():
         try:
             for key, data, where in _fonts_in(path):
                 found.setdefault(key, (data, where))
         except (OSError, zipfile.BadZipFile) as e:
-            log(f"  [폰트] {path.name} 을(를) 읽지 못했습니다: {e}")
+            log(f"{path.name} 을(를) 읽지 못했습니다: {e}")
         if len(found) == len(WANTED):
             break
-    if not found:
-        if any((out / name).exists() for name in WANTED.values()):
-            log("  [폰트] 새 폰트 파일이 없어 전에 넣어 둔 Anthropic Serif를 그대로 씁니다.")
-        else:
-            log("  [폰트] Anthropic Serif를 찾지 못했습니다. 보고서 제목은 Newsreader로 나옵니다.")
-            log("         폰트 zip을 fonts_local 폴더(또는 다운로드 폴더)에 두고 다시 빌드하면 exe에 들어갑니다.")
-        return []
-    out.mkdir(parents=True, exist_ok=True)
     written = []
     for key, (data, where) in sorted(found.items()):
-        target = out / WANTED[key]
         try:
-            target.write_bytes(to_truetype(data))
-            written.append(target.name)
-        except Exception as e:     # a broken file must not stop the build
-            log(f"  [폰트] {where} 변환 실패: {type(e).__name__}: {e}")
-    missing = [name for key, name in WANTED.items() if key not in found]
-    log(f"  [폰트] Anthropic Serif {len(written)}개를 exe에 넣습니다"
-        + (f" (못 찾음: {', '.join(missing)})" if missing else "") + ".")
+            data = to_truetype(data)
+            out.mkdir(parents=True, exist_ok=True)
+            part = out / f"{WANTED[key]}.part"
+            part.write_bytes(data)
+            part.replace(out / WANTED[key])
+            written.append(WANTED[key])
+        except Exception as e:     # a broken file must not stop a build or a report
+            log(f"{where} 변환 실패: {type(e).__name__}: {e}")
     return written
 
 
-if __name__ == "__main__":
-    prepare([Path(arg) for arg in sys.argv[1:]])
+def bundled() -> Path:
+    return resource_path("app", "static", "fonts", "brand")
+
+
+def _complete(folder: Path) -> bool:
+    return all((folder / name).is_file() for name in WANTED.values())
+
+
+def keep(log: Callable[[str], None] = lambda text: None) -> Path:
+    """The folder the report takes Anthropic Serif from (it may be empty).
+    Fills the app's own set once, from the executable or from this computer."""
+    own = data_path("fonts") if is_frozen() else bundled()
+    if _complete(own):
+        return own
+    if _complete(bundled()):
+        own.mkdir(parents=True, exist_ok=True)
+        for name in WANTED.values():
+            shutil.copyfile(bundled() / name, own / name)
+        return own
+    if written := convert(own, log):
+        log(f"Anthropic Serif {len(written)}개를 보고서에 씁니다 ({own})")
+    return own

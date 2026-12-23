@@ -851,6 +851,26 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
     .trial-row { flex-wrap: wrap; }
 }
 
+/* ---- the app itself: updates, and settings of a copy used before ----------- */
+#update { scroll-margin-top: 84px; }
+#update .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 18px 3px 0; }
+.upd-notes { margin: 15px 3px 0; padding-left: 21px; font: 12px/18px var(--font-ui); color: var(--ink-2); }
+.upd-notes li + li { margin-top: 3px; }
+.upd-bar { height: 18px; margin-top: 15px; }
+.older { display: flex; align-items: flex-start; gap: 18px; margin-bottom: 30px; }
+.older[hidden] { display: none; }
+.older > .pxi { color: var(--clay); margin-top: 3px; }
+.older-main { flex: 1; min-width: 0; }
+.older-main h2 { margin: 0 0 6px; }
+.older-main p { margin: 0; font: 12px/18px var(--font-ui); color: var(--ink-2); }
+.older-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.older-list li { display: flex; align-items: center; gap: 18px; padding: 12px 3px; }
+.older-list li + li { box-shadow: inset 0 3px 0 0 var(--line); }
+.older-list li > div { flex: 1; min-width: 0; }
+.older-path { font: 700 12px/18px var(--font-ui); overflow-wrap: anywhere; }
+.older-list .setting-desc { font: 12px/18px var(--font-ui); color: var(--ink-2); }
+footer a { color: inherit; }
+
 /* ---- process steps (home) ---------------------------------------------- */
 .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 33px; margin-top: 12px; }
 .step-card {

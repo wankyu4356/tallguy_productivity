@@ -7,6 +7,9 @@ it again while it runs just opens the browser on the running copy.
 
     --background   start in the tray without opening the browser (sign-in)
     --console      the old way: server in this console window, no tray
+    --update       look for a newer version and install it (Start menu)
+    --quit         close the running copy (the installer does this)
+    --uninstall    take away what lies outside the app's folder (the uninstaller does this)
 
 With --auto (and the other flags in app/auto/cli.py) it runs the unattended
 clipping instead, with no web server. Everything the app writes (.env,
@@ -31,19 +34,28 @@ BANNER = r"""
 """
 
 
-def find_free_port(preferred: int = 8000, attempts: int = 60) -> int:
-    """Return a bindable localhost port, starting from `preferred`."""
+def find_free_port(preferred: int = 8000, attempts: int = 60, patience: float = 0.0) -> int:
+    """Return a bindable localhost port, starting from `preferred`. With
+    `patience`, wait that many seconds for exactly that one first."""
     # On Windows SO_REUSEADDR means "even if another program is using it", so a
     # taken port would look free. Exclusive is what asks the right question.
     option = getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR)
-    for port in range(preferred, preferred + attempts):
+
+    def free(port: int) -> bool:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.setsockopt(socket.SOL_SOCKET, option, 1)
             try:
                 sock.bind(("127.0.0.1", port))
-                return port
+                return True
             except OSError:
-                continue
+                return False
+
+    deadline = time.time() + patience
+    while patience and not free(preferred) and time.time() < deadline:
+        time.sleep(0.3)
+    for port in range(preferred, preferred + attempts):
+        if free(port):
+            return port
     # Nothing in the range was free — let the OS assign one.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -88,11 +100,64 @@ def _run_cli(argv: list[str]) -> int | None:
         return 1
 
 
+def _update() -> int:
+    """--update. On the running app's own page if there is one; otherwise in
+    message boxes, so that a version that can't start can still be replaced."""
+    from app.utils import instance, updater
+    from app.utils.console import message_box
+
+    def running_page() -> str | None:
+        try:
+            return instance.running_url()
+        except Exception:           # its settings can't be read
+            return None
+
+    url = running_page()
+    if url:
+        webbrowser.open(f"{url}/setup?look=1#update")
+        return 0
+    state = updater.check()
+    if state["error"]:
+        message_box(f"{state['error']}\n\n직접 받으려면: {updater.PAGE}")
+        return 1
+    if not state["available"]:
+        message_box(f"최신 버전이에요 ({state['version']}).", error=False)
+        return 0
+    latest = state["latest"]
+    if not message_box(f"새 버전 {latest['version']}이 나왔어요 (지금 {state['version']}).\n"
+                       f"내려받아 설치할까요? 설정과 기록은 그대로 남아요.\n\n"
+                       f"{latest['size'] // 1_000_000}MB를 받은 뒤 설치 창이 떠요.", ask=True):
+        return 0
+    try:
+        updater.hand_over(updater.fetch(latest), latest, show=True)
+        return 0
+    except (updater.UpdateError, OSError) as e:
+        message_box(f"업데이트하지 못했어요.\n{e}\n\n직접 받으려면: {updater.PAGE}")
+        return 1
+
+
 def main() -> int:
     argv = sys.argv[1:]
+    if "--update" in argv:
+        return _update()
+    if "--quit" in argv:
+        from app.utils import instance
+        return {"": 0, "busy": 2}.get(instance.close_running(), 1)
+    if "--uninstall" in argv:
+        # The uninstaller waits for this to end: nothing may keep it waiting.
+        limit = threading.Timer(60, os._exit, (1,))
+        limit.daemon = True
+        limit.start()
+        try:
+            from app.utils import farewell
+            farewell.leave(purge="--purge" in argv)
+            return 0
+        except Exception:
+            traceback.print_exc()
+            return 1
     background = "--background" in argv
     console_mode = "--console" in argv
-    argv = [a for a in argv if a not in ("--background", "--console")]
+    argv = [a for a in argv if a not in ("--background", "--console", "--updated")]
 
     if any(a.startswith("--") for a in argv):
         code = _run_cli(argv)
@@ -122,10 +187,23 @@ def main() -> int:
                        "작업 관리자에서 TheBellNewsClipper를 끝내 주세요.")
         return 1
 
+    # The first start after an update: the page that asked for it is waiting
+    # for the app on the port it knows.
+    updated = None
+    try:
+        from app.utils import updater
+        updated = updater.finish()
+    except Exception:
+        traceback.print_exc()
+
     # Resolve the port before importing the app: Settings reads PORT at import
     # time and the lifespan hook uses it to open the browser.
     preferred = int(os.environ.get("PORT", "8000") or 8000)
-    port = find_free_port(preferred)
+    if updated and updated["port"]:
+        preferred = updated["port"]
+    port = find_free_port(preferred, patience=15 if updated else 0)
+    if updated:
+        background = not updated["show"] and port == preferred
     os.environ["PORT"] = str(port)
     if background:
         os.environ["CLIPPER_OPEN_BROWSER"] = "0"
@@ -146,10 +224,14 @@ def main() -> int:
         log_level=os.environ.get("LOG_LEVEL", "info").lower(),
         access_log=False,
         log_config=None,          # our own logging (console + daily file)
+        timeout_graceful_shutdown=5,        # an open page keeps its progress stream open
     )
     server = uvicorn.Server(config)
     url = f"http://localhost:{port}"
     use_tray = not console_mode and tray.available()
+
+    if instance is not None:
+        instance.on_quit(lambda: setattr(server, "should_exit", True))
 
     if not use_tray:
         print(BANNER)
@@ -200,10 +282,15 @@ def main() -> int:
         instance.publish(port)
 
     hint = None
-    if not background and tray.first_time("tray_hint"):
+    if updated:
+        hint = (f"{updated['to']} 버전으로 업데이트했어요." if updated["ok"] else
+                f"{updated['to']} 버전으로 업데이트하지 못했어요. 지금 버전은 그대로 쓸 수 있어요.")
+    elif not background and tray.first_time("tray_hint"):
         hint = "트레이에서 실행 중이에요. Clawd 아이콘을 누르면 다시 열려요."
     try:
         icon = tray.Tray(url, on_quit=lambda: setattr(server, "should_exit", True))
+        if instance is not None:
+            instance.on_quit(icon.stop)
         icon.run(hint=hint)
     except Exception:
         # No tray after all: keep serving until the process is ended.

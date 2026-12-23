@@ -396,6 +396,18 @@ def test_start_of_the_app_repairs_the_tasks(tasks, monkeypatch):
     assert "새 폴더" in tasks.tasks[schedule.TASK_RUN]
 
 
+def test_a_korean_folder_on_a_windows_that_is_not_korean(tasks, monkeypatch):
+    monkeypatch.setattr(procs, "self_command", lambda *f: [r"D:\새 폴더\TheBellNewsClipper.exe", *f])
+    monkeypatch.setattr(schedule, "_as_printed", lambda text: text.encode("cp437", "replace").decode("cp437"))
+    schedule.turn_on()
+    tasks.tasks = {name: schedule._as_printed(xml) for name, xml in tasks.tasks.items()}
+    assert "? ??" in tasks.tasks[schedule.TASK_RUN]
+    tasks.log.clear()
+    schedule.sync()
+    assert all(verb == "/Query" for verb, _ in tasks.log)            # knows its own task all the same
+    assert schedule._registered_target() == schedule.this_copy()
+
+
 def test_a_schedule_from_before_this_version_is_taken_over(tasks, tmp_path):
     exe = procs.self_command()
     old = "<Command>{}</Command><Arguments>{} --auto</Arguments>"

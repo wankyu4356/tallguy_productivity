@@ -33,5 +33,5 @@ if errorlevel 1 (
 )
 
 echo.
-echo Done. See the dist folder.
+echo Done. The installer is in the dist folder.
 pause
