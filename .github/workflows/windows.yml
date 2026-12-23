@@ -4,8 +4,9 @@
 #   app       build the installer, then play the app's life through on this
 #             machine: install, daily run by the Task Scheduler, update, a failed
 #             update, removal (tools/windows_check.py)
-#   publish   when both pass and app/version.py names a version that has not been
-#             released yet, release it. The app finds it there and updates itself.
+#
+# Nothing is published from here: the installer that passed is kept with the run,
+# under "installer".
 name: Windows
 
 on:

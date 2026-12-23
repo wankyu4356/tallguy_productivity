@@ -63,8 +63,17 @@ def ok(what: str, good, detail="") -> bool:
     return bool(good)
 
 
+def now() -> datetime:
+    """This Windows' clock. datetime.now() stays in the time zone that the PC
+    had when this process began, and prepare() changes it."""
+    t = (ctypes.c_ushort * 8)()
+    ctypes.WinDLL("kernel32").GetLocalTime(t)
+    year, month, _, day, hour, minute, second, _ = t
+    return datetime(year, month, day, hour, minute, second)
+
+
 def step(what: str) -> None:
-    print(f"\n== {what}  [{datetime.now():%H:%M:%S}]", flush=True)
+    print(f"\n== {what}  [{now():%H:%M:%S}]", flush=True)
 
 
 def until(true, seconds: float, pause: float = 0.5):
@@ -87,7 +96,8 @@ def run(*command, timeout: float = 240, **more) -> int:
 
 
 def output(*command, timeout: float = 60) -> str:
-    r = subprocess.run([str(c) for c in command], timeout=timeout, creationflags=NO_WINDOW, capture_output=True)
+    r = subprocess.run([str(c) for c in command], timeout=timeout, creationflags=NO_WINDOW,
+                       stdin=subprocess.DEVNULL, capture_output=True)
     for encoding in ("utf-8", "oem", "mbcs"):
         try:
             return (r.stdout + r.stderr).decode(encoding)
@@ -141,6 +151,8 @@ def build() -> None:
         print(f"        {path.stat().st_size / 1e6:.1f} MB" if path.is_file() else "")
     fonts = [p for p in app.rglob("*") if "anthropicserif" in p.name.lower()]
     ok("the proprietary font is not in it", not fonts, fonts)
+    helpers = list(app.rglob("selenium-manager"))           # the one for Windows ends in .exe
+    ok("nothing for other systems is in it", not helpers, helpers)
 
 
 def setup(version: str) -> Path:
@@ -330,7 +342,7 @@ def prepare() -> None:
     where = {name: socket.gethostbyname(name) for name in BLOCKED}
     if not ok("thebell and Anthropic are out of reach", set(where.values()) == {"127.0.0.1"}, where):
         raise SystemExit("not going on: this would reach the real sites")
-    print(f"  {sys.getwindowsversion()} · {os.environ.get('USERNAME')} · {datetime.now():%Y-%m-%d %a %H:%M}")
+    print(f"  {sys.getwindowsversion()} · {os.environ.get('USERNAME')} · {now():%Y-%m-%d %a %H:%M}")
     for folder in (SHOTS, LOGS):
         folder.mkdir(parents=True, exist_ok=True)
 
@@ -354,7 +366,7 @@ def install() -> None:
 def first_start() -> None:
     step("the first start")
     # So that the daily run is meant to happen whatever day this is.
-    days = ",".join(f"{datetime.now() + timedelta(days=i):%Y-%m-%d}" for i in (0, 1))
+    days = ",".join(f"{now() + timedelta(days=i):%Y-%m-%d}" for i in (0, 1))
     (HOME / ".env").write_text(f"EXTRA_WORKDAYS={days}\n", encoding="utf-8")
     began = time.time()
     ping = app.open("--background")
@@ -376,9 +388,23 @@ def first_start() -> None:
     ok("it knows it was installed", view["kind"] == "installed", view)
 
 
+def batch_files() -> None:
+    """From a folder of their own they have to find the installed app."""
+    step("the batch files for the daily run")
+    folder = WORK / "배치 파일"
+    folder.mkdir(exist_ok=True)
+    for path in ROOT.glob("자동실행_*.bat"):
+        shutil.copy(path, folder)
+    said = output("cmd", "/c", folder / "자동실행_등록.bat", "10:20", timeout=150)
+    xml = task(TASK_RUN)
+    ok("one registers the installed app", "T10:20:00" in xml and _as_printed(str(EXE)) in xml, said[-1500:] + xml[:900])
+    said = output("cmd", "/c", folder / "자동실행_해제.bat", timeout=90)
+    ok("another takes it back", not task(TASK_RUN) and not task(TASK_CHECK), said[-1500:])
+
+
 def daily_run() -> None:
     step("the daily run, started by the Task Scheduler")
-    at = datetime.now() + timedelta(minutes=2, seconds=45)
+    at = now() + timedelta(minutes=2, seconds=45)
     began = time.time()
     status, view = app.call("/api/setup/schedule", {"enabled": True, "time": f"{at:%H:%M}"})
     print(f"        turned on for {at:%H:%M} in {time.time() - began:.0f} s: "
@@ -393,7 +419,7 @@ def daily_run() -> None:
     ok("the app closes when asked", app.quit() == 0 and until(lambda: not processes(), 20), processes())
 
     print(f"        waiting for {at:%H:%M}", flush=True)
-    result = until(lambda: read(HOME / "state" / "last_run.json"), (at - datetime.now()).total_seconds() + 90, 2) or {}
+    result = until(lambda: read(HOME / "state" / "last_run.json"), (at - now()).total_seconds() + 90, 2) or {}
     ok("the run started by itself at the set time", result, output("schtasks", "/Query", "/TN", TASK_RUN, "/V", "/FO", "LIST"))
     print("        " + json.dumps(result, ensure_ascii=False)[:700])
     # The site itself is out of reach here as well (see prepare), and it may say so.
@@ -653,10 +679,14 @@ def guest() -> None:
     public.mkdir(parents=True)
     shutil.copy(setup(VERSION), public / "setup.exe")
 
+    # PowerShell 7, which runs the workflow's steps, leaves its own module path
+    # behind, and Windows PowerShell can't load anything from there.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"} | {"GUEST_PW": password}
+
     def powershell(script: str, timeout: float = 240) -> str:
         r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "-"],
                            input=script.encode("utf-8"), capture_output=True, timeout=timeout,
-                           env={**os.environ, "GUEST_PW": password}, creationflags=NO_WINDOW)
+                           env=env, creationflags=NO_WINDOW)
         return (r.stdout + r.stderr).decode("utf-8", "replace").replace(password, "***").strip()
 
     account = ("$pw = ConvertTo-SecureString $env:GUEST_PW -AsPlainText -Force\n"
@@ -694,7 +724,7 @@ def main() -> int:
         return 2
     what = sys.argv[1:] or ["build", "try", "guest"]
     parts = {"build": [build], "guest": [prepare, guest],
-             "try": [prepare, install, first_start, daily_run, updates, replaced_by_hand, removed, by_hand]}
+             "try": [prepare, install, first_start, batch_files, daily_run, updates, replaced_by_hand, removed, by_hand]}
     only = [w for w in what if w not in parts]          # single steps, by name
     for part in [f for w in what if w in parts for f in parts[w]] + [globals()[w] for w in only]:
         try:

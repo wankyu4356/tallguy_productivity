@@ -33,10 +33,12 @@ for pkg in ("selenium", "reportlab", "docx", "openpyxl"):
         datas += collect_data_files(pkg)
     except Exception:
         pass
-# selenium brings its helper program for every system; one is enough.
-OTHERS = {"windows", "linux", "macos"} - {"windows" if WINDOWS else "macos" if sys.platform == "darwin" else "linux"}
+# selenium brings its helper program for every system, each in a folder of its
+# own ("windows", "macos", "linux-x86_64", ...); one is enough.
+MINE = "windows" if WINDOWS else "macos" if sys.platform == "darwin" else "linux"
 datas = [(src, dest) for src, dest in datas
-         if not (Path(src).name.startswith("selenium-manager") and Path(src).parent.name in OTHERS)]
+         if not Path(src).name.startswith("selenium-manager")
+         or Path(src).parent.name == "common" or Path(src).parent.name.startswith(MINE)]
 
 # --- Imports PyInstaller can't see through dynamic dispatch ----------------
 # Every module of ours, so that a new one can never be missing from a build.
