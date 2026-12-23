@@ -1,7 +1,7 @@
 """Newer versions: finding one, fetching it, handing over to its installer.
 
 A release is one file on the project's GitHub page, an installer named
-TheBellNewsClipper_Setup_<version>.exe. Updating runs it over this copy: it
+NewsClipping_Setup_<version>.exe. Updating runs it over this copy: it
 waits for the app to close, swaps the program files, leaves the settings and
 records beside them alone, and starts the app again (installer/clipper.iss).
 Should that fail it puts the old files back and starts those.
@@ -40,7 +40,7 @@ PAGE = f"https://github.com/{REPO}/releases"
 _API = f"https://api.github.com/repos/{REPO}/releases?per_page=20"
 _FILES = f"https://github.com/{REPO}/releases/download/"
 
-INSTALLER = re.compile(r"TheBellNewsClipper_Setup_(\d+\.\d+\.\d+)\.exe")
+INSTALLER = re.compile(r"NewsClipping_Setup_(\d+\.\d+\.\d+)\.exe")
 _HEADERS = {"User-Agent": "app-updater", "Accept": "application/vnd.github+json"}
 CHECK_TIMEOUT = 15
 DOWNLOAD_TIMEOUT = 60           # without a single byte, not for the whole file
@@ -246,8 +246,9 @@ def tidy() -> None:
 
 
 def _sweep() -> None:
-    """Remove earlier installers and unfinished downloads."""
-    for path in folder().glob("TheBellNewsClipper_Setup_*"):
+    """Remove earlier installers and unfinished downloads, under any name: 1.0.0
+    and 1.0.1 fetch the file by another."""
+    for path in folder().glob("*_Setup_*"):
         try:
             path.unlink()
         except OSError:

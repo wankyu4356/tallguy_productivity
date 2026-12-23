@@ -20,7 +20,7 @@ SETUP = b"MZ installer " * 50_000
 
 
 def _release(version, *, data=SETUP, body="", **extra):
-    name = f"TheBellNewsClipper_Setup_{version}.exe"
+    name = f"NewsClipping_Setup_{version}.exe"
     return {"tag_name": f"v{version}", "draft": False, "prerelease": False, "body": body,
             "published_at": "2026-12-23T01:00:00Z",
             "assets": [{"name": name, "size": len(data), "state": "uploaded",
@@ -95,7 +95,7 @@ def test_the_highest_version_counts_not_the_latest_release(server):
     _release("2.0.0", draft=True), _release("2.0.0", prerelease=True), _release("2.0.0", assets=[]),
     _release("2.0"), {**_release("2.0.0"), "assets": [{**_release("2.0.0")["assets"][0], "digest": None}]},
     {**_release("2.0.0"), "assets": [{**_release("2.0.0")["assets"][0],
-                                      "browser_download_url": "https://example.com/TheBellNewsClipper_Setup_2.0.0.exe"}]},
+                                      "browser_download_url": "https://example.com/NewsClipping_Setup_2.0.0.exe"}]},
     {**_release("2.0.0"), "assets": [{**_release("2.0.0")["assets"][0], "state": "starter"}]},
 ])
 def test_an_unfinished_or_foreign_release_is_passed_over(server, release):
@@ -153,18 +153,19 @@ def test_a_download_is_kept_only_when_it_is_the_published_file(installed):
     installed.files[latest["file"]] = SETUP + b"more"
     with pytest.raises(updater.UpdateError):
         updater.fetch(latest)
-    assert list(updater.folder().glob("TheBellNewsClipper_Setup_*")) == []
+    assert list(updater.folder().glob("NewsClipping_Setup_*")) == []
 
 
 def test_a_finished_download_is_used_again_and_an_old_one_goes(installed):
     installed.releases = [_release("1.1.0")]
     latest = updater.check()["latest"]
     updater.folder().mkdir(parents=True, exist_ok=True)
-    old = updater.folder() / "TheBellNewsClipper_Setup_1.0.5.exe"
-    old.write_bytes(b"old")
+    old = [updater.folder() / name for name in ("NewsClipping_Setup_1.0.5.exe", "TheBellNewsClipper_Setup_1.0.2.exe")]
+    for file in old:
+        file.write_bytes(b"old")
     seen = []
     path = updater.fetch(latest, seen.append)
-    assert path.read_bytes() == SETUP and not old.exists() and seen[-1] == 100
+    assert path.read_bytes() == SETUP and not any(file.exists() for file in old) and seen[-1] == 100
     asked = len(installed.seen)
     assert updater.fetch(latest) == path and len(installed.seen) == asked
 
@@ -187,7 +188,7 @@ def test_from_the_page_to_the_installer(client, installed, tmp_path):
     assert r.status_code == 200 and r.json()["job"]["stage"] in ("download", "install")
     _wait(lambda: installed.closed)
     command = installed.started[0]
-    assert command[0].endswith("TheBellNewsClipper_Setup_1.1.0.exe")
+    assert command[0].endswith("NewsClipping_Setup_1.1.0.exe")
     assert "/SILENT" in command and f"/DIR={tmp_path / '앱 폴더'}" in command and "/UPDATE=1" in command
     run = json.loads((updater.folder() / "running.json").read_text(encoding="utf-8"))
     assert run["from"] == "1.0.0" and run["to"] == "1.1.0" and run["port"] == 8123 and run["show"] is False
@@ -256,7 +257,7 @@ def test_the_source_is_updated_by_its_batch_file(client, monkeypatch):
 
 # --- and back again ------------------------------------------------------------------------------
 def test_the_new_copy_knows_it_worked_and_clears_up(installed, monkeypatch):
-    latest = {"version": "1.1.0", "file": "TheBellNewsClipper_Setup_1.1.0.exe"}
+    latest = {"version": "1.1.0", "file": "NewsClipping_Setup_1.1.0.exe"}
     updater.folder().mkdir(parents=True, exist_ok=True)
     setup = updater.folder() / latest["file"]
     setup.write_bytes(SETUP)

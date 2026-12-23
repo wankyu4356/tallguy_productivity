@@ -85,7 +85,7 @@ echo.
 echo ============================================================
 echo   완료!  만든 파일은 dist 폴더에 있습니다.
 echo.
-echo   TheBellNewsClipper_Setup_버전.exe 를 더블클릭하면 설치할 폴더를
+echo   NewsClipping_Setup_버전.exe 를 더블클릭하면 설치할 폴더를
 echo   고를 수 있습니다. 쓰던 설정은 처음 열리는 화면에서 가져옵니다.
 echo ============================================================
 if exist "%REPO%dist" start "" "%REPO%dist"

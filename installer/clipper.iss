@@ -37,7 +37,7 @@ AppSupportURL={#Page}
 AppUpdatesURL={#Page}/releases
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription={#Name} 설치
-OutputBaseFilename=TheBellNewsClipper_Setup_{#AppVersion}
+OutputBaseFilename=NewsClipping_Setup_{#AppVersion}
 
 ; For this Windows user only: no administrator needed, and the app may write
 ; into its own folder.

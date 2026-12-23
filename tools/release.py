@@ -8,6 +8,7 @@ it out. Needs the gh command and a token that may write releases.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,7 +19,9 @@ from app.utils import updater  # noqa: E402
 from app.version import CHANGES, VERSION  # noqa: E402
 
 TAG = f"v{VERSION}"
-SETUP = ROOT / "dist" / f"TheBellNewsClipper_Setup_{VERSION}.exe"
+# Anyone can read the page. It speaks of 뉴스클리핑 and leaves the newspaper out.
+TITLE = f"뉴스클리핑 {VERSION}"
+SETUP = ROOT / "dist" / f"NewsClipping_Setup_{VERSION}.exe"
 
 
 def notes(commit: str) -> str:
@@ -36,6 +39,17 @@ def gh(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["gh", *args], capture_output=True, text=True, cwd=ROOT)
 
 
+def files() -> list[str]:
+    """What goes on the page. 1.0.0 and 1.0.1 know the installer by its earlier
+    name only, so the first release under the new one has it under both. From
+    there they find the rest."""
+    if "NewsClipping_Setup_" in gh("api", "repos/{owner}/{repo}/releases", "--jq", ".[].assets[].name").stdout:
+        return [str(SETUP)]
+    earlier = SETUP.with_name(f"TheBellNewsClipper_Setup_{VERSION}.exe")
+    shutil.copyfile(SETUP, earlier)
+    return [str(SETUP), f"{earlier}#이미 설치된 1.0.0과 1.0.1이 업데이트할 때 받는 파일"]
+
+
 def main() -> int:
     assert updater.INSTALLER.fullmatch(SETUP.name), SETUP.name
     there = gh("release", "view", TAG, "--json", "isDraft", "--jq", ".isDraft")
@@ -51,14 +65,7 @@ def main() -> int:
         return 1
     commit = os.environ.get("GITHUB_SHA") or subprocess.run(
         ["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=ROOT).stdout.strip()
-    create = ["release", "create", TAG, str(SETUP), "--title", f"더벨 News Clipper {VERSION}", "--notes", notes(commit)]
-    r = gh(*create, "--target", commit)
-    if r.returncode != 0:
-        # The token of a workflow may not put a tag on a commit whose workflow
-        # files differ from the default branch's. The tag then goes there, and
-        # the notes say what was built.
-        print(f"not on the commit itself: {r.stderr.strip()}")
-        r = gh(*create)
+    r = gh("release", "create", TAG, *files(), "--title", TITLE, "--notes", notes(commit), "--target", commit)
     print((r.stdout + r.stderr).strip())
     return r.returncode
 
