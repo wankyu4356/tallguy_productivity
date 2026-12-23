@@ -4,8 +4,9 @@
 #   app       build the installer, then play the app's life through on this
 #             machine: install, daily run by the Task Scheduler, update, a failed
 #             update, removal (tools/windows_check.py)
-#   publish   when both pass and app/version.py names a version that has not been
-#             released yet, release it. The app finds it there and updates itself.
+#   publish   on main only: when both pass and app/version.py names a version that
+#             has not been released yet, release it. The app finds it there and
+#             updates itself.
 name: Windows
 
 on:
@@ -77,10 +78,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: installer
-          path: dist/TheBellNewsClipper_Setup_*.exe
+          path: dist/NewsClipping_Setup_*.exe
           compression-level: 0
 
   publish:
+    if: github.ref == 'refs/heads/main'
     needs: [tests, app]
     runs-on: ubuntu-latest
     timeout-minutes: 10

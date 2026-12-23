@@ -196,7 +196,7 @@ def build(monkeypatch, tmp_path):
         return out.parent if folder else out
 
     def build_installer(app):
-        out = tmp_path / "build" / "installer" / f"TheBellNewsClipper_Setup_{VERSION}.exe"
+        out = tmp_path / "build" / "installer" / f"NewsClipping_Setup_{VERSION}.exe"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("setup")
         return out
@@ -219,7 +219,7 @@ def test_a_build_leaves_the_settings_and_records_in_dist_alone(build, monkeypatc
     build_exe, files, tmp_path = build
     before = files()
     assert _run(build_exe, monkeypatch, "--clean") == 0
-    assert files() == {**before, f"TheBellNewsClipper_Setup_{VERSION}.exe": "setup"}
+    assert files() == {**before, f"NewsClipping_Setup_{VERSION}.exe": "setup"}
     assert not (tmp_path / "build" / "pyinstaller").exists()            # --clean cleans here
     assert (tmp_path / "build" / "tools" / "innosetup" / "ISCC.exe").exists()
 
@@ -270,10 +270,35 @@ def test_the_version_is_one_windows_and_the_updater_understand():
     assert re.fullmatch(r"\d+\.\d+\.\d+", VERSION) and updater.number(VERSION)
 
 
-def test_the_app_shows_what_the_release_says_is_new():
-    sys.path.insert(0, str(ROOT / "tools"))
-    try:
-        import release
-    finally:
-        sys.path.pop(0)
+# --- the release page ---------------------------------------------------------------------------
+@pytest.fixture
+def release(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "tools"))
+    import release
+    return release
+
+
+def test_the_app_shows_what_the_release_says_is_new(release):
     assert CHANGES and updater._notes(release.notes("0123abc")) == list(CHANGES)
+
+
+def test_the_release_page_leaves_the_newspaper_out(release):
+    """Anyone can read it, and what CHANGES says is on it as well."""
+    page = "\n".join([release.TITLE, release.SETUP.name, release.notes("0123abc")])
+    assert release.TITLE == f"뉴스클리핑 {VERSION}" and not re.search(r"더\s?벨|the\s?bell", page, re.I), page
+
+
+def test_copies_that_know_the_earlier_name_are_brought_along(release, monkeypatch, tmp_path):
+    there = ["TheBellNewsClipper_Setup_1.0.1.exe"]
+    monkeypatch.setattr(release, "gh", lambda *args: subprocess.CompletedProcess(args, 0, "\n".join(there), ""))
+    monkeypatch.setattr(release, "SETUP", tmp_path / f"NewsClipping_Setup_{VERSION}.exe")
+    release.SETUP.write_bytes(b"MZ")
+    new, earlier = release.files()
+    path, _, shown = earlier.partition("#")
+    # What 1.0.0 and 1.0.1 look for, word for word.
+    assert re.fullmatch(r"TheBellNewsClipper_Setup_(\d+\.\d+\.\d+)\.exe", Path(path).name).group(1) == VERSION
+    assert new == str(release.SETUP) and Path(path).read_bytes() == b"MZ"
+    assert shown and not re.search(r"더\s?벨|the\s?bell", shown, re.I)
+
+    there.append("NewsClipping_Setup_1.0.2.exe")            # the next release: they are past it
+    assert release.files() == [str(release.SETUP)]

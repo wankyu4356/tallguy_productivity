@@ -8,7 +8,7 @@
 
 ## 설치 (권장)
 
-[배포 페이지](https://github.com/wankyu4356/tallguy_productivity/releases)에서 `TheBellNewsClipper_Setup_버전.exe` 를 받아 더블클릭합니다.
+[배포 페이지](https://github.com/wankyu4356/tallguy_productivity/releases)에서 `NewsClipping_Setup_버전.exe` 를 받아 더블클릭합니다.
 Python도, 관리자 권한도 필요 없습니다.
 
 1. **설치할 폴더를 고릅니다.** 그대로 두면 `내 계정\AppData\Local\Programs\TheBellNewsClipper` 입니다.
@@ -83,17 +83,18 @@ Windows **설정 → 앱 → 설치된 앱**에서 제거합니다. 매일 자�
 ## 새 버전 내기
 
 1. 코드를 고치고 `app/version.py`의 `VERSION`을 올립니다 (예: `1.0.0` → `1.1.0`)
-2. 커밋해서 올리면 GitHub Actions(`.github/workflows/windows.yml`)가 실제 Windows에서 설치 파일을 만들고,
+2. `main`에 합치면 GitHub Actions(`.github/workflows/windows.yml`)가 실제 Windows에서 설치 파일을 만들고,
    설치 → 자동 실행 → 업데이트 → 제거까지 돌려 본 다음, 통과하면 배포 페이지에 올립니다
 3. 쓰고 있는 PC에는 몇 시간 안에 "새 버전이 나왔어요"가 뜹니다
 
-`VERSION`을 올리지 않은 커밋은 시험만 하고 배포하지 않습니다.
-바뀐 점은 `app/version.py`의 `CHANGES`에 한 줄씩 적습니다 — 앱의 업데이트 화면에 그대로 나옵니다.
+`VERSION`을 올리지 않았거나 다른 브랜치에 올린 커밋은 시험만 하고 배포하지 않습니다.
+바뀐 점은 `app/version.py`의 `CHANGES`에 한 줄씩 적습니다 — 앱의 업데이트 화면과 배포 페이지에 그대로 나옵니다.
+배포 페이지는 누구나 볼 수 있어서 뉴스클리핑으로만 적고 더벨은 쓰지 않습니다 (테스트가 확인합니다).
 
 ### 내 PC에서 직접 만들기
 
 **`빌드.bat` 을 더블클릭하세요.** Python만 깔려 있으면 나머지(최신 코드, 가상환경, 빌드 도구)는 자동입니다.
-끝나면 `dist` 폴더에 `TheBellNewsClipper_Setup_버전.exe` 가 생깁니다. 이 파일 하나만 나눠 주면 됩니다.
+끝나면 `dist` 폴더에 `NewsClipping_Setup_버전.exe` 가 생깁니다. 이 파일 하나만 나눠 주면 됩니다.
 
 ```bash
 pip install -r requirements-build.txt

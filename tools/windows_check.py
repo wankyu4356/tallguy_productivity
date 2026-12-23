@@ -164,7 +164,7 @@ def build() -> None:
 
 
 def setup(version: str) -> Path:
-    file = f"{NAME}_Setup_{version}.exe"
+    file = f"NewsClipping_Setup_{version}.exe"
     return {VERSION: ROOT / "dist" / file, LATER: WORK / "later" / "dist" / file}.get(
         version, WORK / "later" / "build" / "installer" / file)
 

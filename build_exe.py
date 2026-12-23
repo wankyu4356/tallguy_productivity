@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build 더벨 News Clipper for Windows. The result lands in dist/.
 
-    python build_exe.py              the installer, TheBellNewsClipper_Setup_<version>.exe
+    python build_exe.py              the installer, NewsClipping_Setup_<version>.exe
     python build_exe.py --portable   TheBellNewsClipper.exe, a single file that needs no installing
     python build_exe.py --clean      without what an earlier build left in build/
 
@@ -144,7 +144,7 @@ def build_installer(app: Path) -> Path:
                str(ROOT / "installer" / "clipper.iss")]
     if subprocess.run(command, cwd=ROOT).returncode != 0:
         raise BuildError("설치 파일을 만들지 못했습니다. 바로 위의 메시지를 확인하세요.")
-    return out / f"{NAME}_Setup_{VERSION}.exe"
+    return out / f"NewsClipping_Setup_{VERSION}.exe"
 
 
 # --- the result ------------------------------------------------------------------------
