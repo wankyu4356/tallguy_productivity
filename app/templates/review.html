@@ -152,7 +152,7 @@
     <div class="action-bar">
         <a href="/" class="btn btn-ghost"><span data-pxi="back"></span> 처음으로</a>
         <span class="spacer"></span>
-        <div class="clawd-stage" data-clawd="idle" data-clawd-scale="2" data-clawd-primary data-clawd-x="0.5"
+        <div class="clawd-stage" data-clawd="idle" data-clawd-calm data-clawd-page="review" data-clawd-scale="2" data-clawd-primary data-clawd-x="0.5"
              data-clawd-tips="원문은 제목을 누르면 새 탭으로 열려요.|Shift+클릭으로 한 번에 여러 개!|다 고르면 오른쪽 버튼을 눌러 주세요."></div>
         <span class="select-count" id="selection-count" aria-live="polite">0 / {{ session.articles | length }} 선택됨</span>
         <button class="btn btn-primary" id="btn-confirm-select" onclick="confirmSelection()">선택 확정하고 PDF 만들기 <span data-pxi="play"></span></button>
@@ -190,7 +190,9 @@ function afterChange(on, item) {
     if (on && item) plusOne(item);
     if (n !== lastCount) {
         const milestone = on && n > 0 && n % 10 === 0;
-        clawdSay('hop', milestone ? { text: `벌써 ${n}개!` } : {});
+        if (n === 0) clawdSay('hop', { line: 'selected none' });
+        else if (on && lastCount < 40 && n >= 40) clawdSay('hop', { line: 'selected many', count: n });
+        else clawdSay('hop', milestone ? { text: `벌써 ${n}개!` } : {});
     }
     lastCount = n;
 }

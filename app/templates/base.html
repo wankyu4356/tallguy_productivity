@@ -21,7 +21,8 @@
     </script>
     {% block head %}{% endblock %}
 </head>
-<body>
+{% set him = clawd() %}
+<body{% if him.hat %} data-clawd-hat="{{ him.hat }}"{% endif %}{% if him.wear %} data-clawd-wear="{{ him.wear }}"{% endif %}{% if him.quiet %} data-clawd-quiet="1"{% endif %}{% if him.secrets %} data-clawd-secrets="{{ him.secrets | join(',') }}"{% endif %}>
     <a class="skip-link" href="#main">본문으로 건너뛰기</a>
 
     <div class="boot" id="boot" aria-hidden="true">
@@ -62,7 +63,10 @@
 
     <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
-    <script src="/static/js/clawd.js?v={{ asset_version }}"></script>
+    {% for part in ('art', 'acts', 'lines', 'core') %}<script src="/static/js/clawd-{{ part }}.js?v={{ asset_version }}"></script>
+    {% endfor %}<script src="/static/js/clawd.js?v={{ asset_version }}"></script>
+    {% for part in ('play', 'box', 'eggs') %}<script src="/static/js/clawd-{{ part }}.js?v={{ asset_version }}"></script>
+    {% endfor %}
     <script src="/static/js/app.js?v={{ asset_version }}"></script>
     {% block scripts %}{% endblock %}
 </body>

@@ -19,6 +19,7 @@ DEFAULTS = {
     "last_exit": "", "last_enter": "",
     "pokes": 0,                 # how often he has been clicked, ever
     "sent_home": "",            # the job he was told to stay away from
+    "secrets": [],              # what has been found out about him on the pages
 }
 
 
@@ -44,6 +45,8 @@ def load() -> dict:
     prefs = {**DEFAULTS, **known}
     if prefs["size"] not in ("s", "m", "l"):
         prefs["size"] = "m"
+    found = prefs["secrets"] if isinstance(prefs["secrets"], list) else []
+    prefs["secrets"] = [s for s in found if isinstance(s, str) and s.isalpha() and s.isascii()][:60]
     return prefs
 
 

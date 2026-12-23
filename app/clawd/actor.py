@@ -236,7 +236,7 @@ class Actor:
 
     def _fit(self, dist: float) -> float:
         """No further than there is room."""
-        limit = max(0.0, self.room((dist > 0) == (self.facing > 0)))
+        limit = max(0.0, self.room(dist > 0))
         return max(-limit, min(limit, float(dist)))
 
     def _along(self, dist: float):
@@ -372,7 +372,7 @@ class Actor:
             things = [(name, number, x + by, y) for name, number, x, y in things]
         p["items"] = tuple(things)
         for key in ("kx", "ky", "gone", "wipe"):
-            p[key] = round(p[key], 2)
+            p[key] = _near(p[key] * 100) / 100
         return p
 
 

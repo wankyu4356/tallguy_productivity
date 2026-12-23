@@ -68,3 +68,13 @@ def _no_credential_store(monkeypatch):
     made-up password over the developer's own. Tests keep them in .env."""
     from app.utils import secrets
     monkeypatch.setattr(secrets, "available", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _clawd_stays_in(monkeypatch, tmp_path_factory):
+    """No test sends Clawd out onto the desktop, or dresses the developer's own."""
+    from app.clawd import companion, prefs
+    folder = tmp_path_factory.mktemp("clawd")
+    monkeypatch.setattr(prefs, "folder", lambda: folder)
+    monkeypatch.setattr(companion, "possible", lambda: False)
+    monkeypatch.setattr(companion, "_companion", None)

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi.templating import Jinja2Templates
 
+from app.clawd import prefs as clawd_prefs
 from app.utils.paths import resource_path
 from app.version import VERSION
 
@@ -71,5 +72,5 @@ def create_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=templates_dir())
     templates.env.cache = _NoOpCache()  # type: ignore[assignment]
     templates.env.filters["status_label"] = status_label
-    templates.env.globals.update(asset_version=asset_version(), app_version=VERSION)
+    templates.env.globals.update(asset_version=asset_version(), app_version=VERSION, clawd=clawd_prefs.load)
     return templates

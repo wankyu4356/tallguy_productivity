@@ -6,7 +6,7 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.clawd import art, companion, prefs
 
@@ -32,18 +32,23 @@ class Changes(BaseModel):
     quiet: bool | None = None
     hat: str | None = None              # "" takes it off
     wear: str | None = None
+    secret: str | None = Field(None, pattern=r"^[a-z]{2,16}$")     # one more was found (clawd-eggs.js)
 
 
 @router.post("")
 async def change(body: Changes):
     news = body.model_dump(exclude_none=True)
+    secret = news.pop("secret", "")
     for key, known in (("hat", art.art()["hats"]), ("wear", art.art()["wear"])):
         if key in news:
             news[key] = news[key] if news[key] in known else None
 
     def do() -> dict:
+        if secret:
+            known = prefs.load()["secrets"]
+            news["secrets"] = known if secret in known else [*known, secret]
         p = prefs.save(**news)
-        if companion.current():
+        if companion.current() and set(news) & set(SHOWN):
             companion.current().changed()
         return _view(p)
     return await asyncio.to_thread(do)

@@ -27,19 +27,8 @@ CALLS = ("crawl_done", "recommend_done", "review_ready", "held", "failed", "erro
 BAD = ("failed", "error")
 WAIT_FOR_YOU = 45_000                   # how long he waits, in milliseconds
 
-SNACKS = {"coffee": "커피", "donut": "도넛", "fish": "붕어빵", "onigiri": "주먹밥", "apple": "사과",
-          "cake": "딸기 케이크", "cone": "아이스크림", "skewer": "떡꼬치", "bun": "호빵",
-          "mandarin": "귤", "ramen": "라면", "potato": "군고구마"}
-GAMES = {"dance": "춤추기", "sing": "노래하기", "juggle": "저글링", "magic": "마술 보기", "roll": "옆돌기",
-         "skate": "스케이트보드", "bubbles": "비눗방울", "hero": "영웅 놀이", "peekaboo": "까꿍 놀이",
-         "uke": "우쿨렐레", "nap": "낮잠 자기"}
-CLOTHES = {"cap": "야구 모자", "party": "고깔모자", "crown": "왕관", "santa": "산타 모자", "press": "기자 모자",
-           "detective": "탐정 모자", "chef": "요리사 모자", "hard": "안전모", "beanie": "털모자",
-           "straw": "밀짚모자", "grad": "학사모", "witch": "마녀 모자", "bunny": "토끼 귀", "gat": "갓",
-           "flower": "꽃", "ribbon": "리본", "sprout": "새싹", "frog": "개구리 모자", "chick": "병아리",
-           "tophat": "신사 모자"}
-EXTRAS = {"glasses": "안경", "shades": "선글라스", "moustache": "콧수염", "scarf": "목도리", "bowtie": "나비넥타이",
-          "cape": "망토", "medal": "메달"}
+THINGS = words.book()["things"]         # what is in his menu, with the names people see
+SNACKS, GAMES, CLOTHES, EXTRAS = (THINGS[k] for k in ("snacks", "games", "clothes", "extras"))
 
 
 class Ledge(NamedTuple):
@@ -409,9 +398,9 @@ class Pet:
             if slow:
                 self._told.add("slow")
             key = "slow" if slow else self._one_of(
-                {f"at {self.job['stage']}": 9, "at any": 3, "chat": 3, "trivia": 1, **{t: 1 for t in special}})
+                {f"at {self.job['stage']}": 9, "at any": 3, "chat": 3, "desk": 0.6, "trivia": 1, **{t: 1 for t in special}})
         else:
-            key = self._one_of({"chat": 9, "trivia": 3, "rare": 0.4,
+            key = self._one_of({"chat": 8, "desk": 1.5, "trivia": 3, "rare": 0.4,
                                 **{t: 1 for t in topics}, **{t: 3 for t in special}})
         self.say("@" + key)
 
@@ -963,7 +952,6 @@ class Pet:
             self._open(self.url)
         elif what == "status":
             self._play("think" if self.job else "wink")
-            self.actor.stop() if self.actor.still else None
             self.say("@status" if self.job and self.job["percent"] else
                      f"@at {self.job['stage']}" if self.job else "@status idle", important=True)
         elif what == "quiet":
