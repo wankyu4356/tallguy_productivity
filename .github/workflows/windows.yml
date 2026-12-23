@@ -1,0 +1,49 @@
+# Checks that only a real Windows can answer: the test suite on Windows
+# Python, and what the Task Scheduler does with the daily run.
+name: Windows
+
+on:
+  push:
+    branches: ["claude/thevel-news-clipper-Vp1qK"]
+    paths:
+      - "app/**"
+      - "tests/**"
+      - "tools/**"
+      - "launcher.py"
+      - "requirements*.txt"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -q -r requirements.txt
+      - name: Test suite
+        run: python -m pytest -q --no-header
+        env:
+          PYSTRAY_BACKEND: dummy
+          PYTHONUTF8: "1"
+
+  scheduler:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Task Scheduler facts
+        run: python tools/scheduler_facts.py
+        env:
+          PYTHONUTF8: "1"
