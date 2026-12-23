@@ -26,7 +26,7 @@ def notes(commit: str) -> str:
     everything else is written without one."""
     return "\n".join([
         *(f"- {line}" for line in CHANGES), "",
-        f"**설치**: 아래 `{SETUP.name}`을 받아 더블클릭하세요. 설치할 폴더를 고를 수 있고 관리자 권한은 필요 없어요. "
+        f"**설치**: 아래 `{SETUP.name}`를 받아 더블클릭하세요. 설치할 폴더를 고를 수 있고 관리자 권한은 필요 없어요. "
         "\"Windows의 PC 보호\" 창이 뜨면 **추가 정보 → 실행**을 누르세요.", "",
         "**이미 설치했다면**: 앱의 설정 → 업데이트에서 받을 수 있어요.", "",
         f"빌드한 커밋: {commit}"])
@@ -38,9 +38,14 @@ def gh(*args: str) -> subprocess.CompletedProcess:
 
 def main() -> int:
     assert updater.INSTALLER.fullmatch(SETUP.name), SETUP.name
-    if gh("release", "view", TAG).returncode == 0:
+    there = gh("release", "view", TAG, "--json", "isDraft", "--jq", ".isDraft")
+    if there.returncode == 0 and there.stdout.strip() == "false":
         print(f"{TAG} is out already: nothing to publish")
         return 0
+    if there.returncode == 0:
+        print(f"There is an unpublished draft of {TAG}, perhaps from a run that was cut off. "
+              "Publish or delete it on the release page, then run this again.")
+        return 1
     if not SETUP.is_file():
         print(f"{SETUP} is missing")
         return 1
