@@ -15,6 +15,7 @@ from app.models.schemas import SessionState
 from app.routers import health, clipper, report, setup as setup_router
 from app.services import claude_models
 from app.services.browser import BrowserManager
+from app.utils.local_only import LocalOnly
 from app.utils.logging import setup_logging, get_logger
 from app.utils.paths import app_dir, resource_path
 from app.utils.templating import create_templates
@@ -91,6 +92,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="더벨 News Clipper", lifespan=lifespan)
+app.add_middleware(LocalOnly)
 
 app.mount(
     "/static",
