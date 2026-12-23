@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT))
 from app.auto.schedule import TASK_CHECK, TASK_RUN, _as_printed  # noqa: E402
 from app.config import SECRET_FIELDS  # noqa: E402
 from app.version import VERSION  # noqa: E402
+from tools import licenses  # noqa: E402
 
 NAME = "TheBellNewsClipper"
 TITLE = "더벨 News Clipper"
@@ -153,6 +154,13 @@ def build() -> None:
     ok("the proprietary font is not in it", not fonts, fonts)
     helpers = list(app.rglob("selenium-manager"))           # the one for Windows ends in .exe
     ok("nothing for other systems is in it", not helpers, helpers)
+    notice = app / "_internal" / "licenses.txt"
+    notice = notice.read_text(encoding="utf-8") if notice.is_file() else ""
+    print(f"        {len(notice) / 1000:.0f} KB of licences")
+    missing = [name for name in ("Python 3", "anthropic ", "certifi ", "cffi ", "pystray ", "selenium ", "나눔글꼴", "Galmuri", "Sortable")
+               if f"\n{name}" not in notice]
+    without = re.findall(r"\n(.+)\n.*\n=+\n\n" + re.escape(licenses.NO_TEXT), notice)
+    ok("the licences of what others made are", notice and not missing and not without, (missing, without))
 
 
 def setup(version: str) -> Path:
@@ -386,6 +394,8 @@ def first_start() -> None:
     ok("the app can drive Edge here", warm and warm.group(1) == "complete", warm and warm.group(0))
     status, view = app.call("/api/update/status")
     ok("it knows it was installed", view["kind"] == "installed", view)
+    status, notice = app.call("/licenses")
+    ok("the licences can be read in it", status == 200 and "pystray" in str(notice) and "/licenses" in app.call("/setup")[1], status)
 
 
 def batch_files() -> None:

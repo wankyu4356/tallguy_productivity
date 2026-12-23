@@ -22,6 +22,7 @@ NAME = "TheBellNewsClipper"
 
 sys.path.insert(0, str(ROOT))
 from app.version import VERSION  # noqa: E402
+from tools import licenses  # noqa: E402
 
 # --- Bundled assets (these are meant to be readable: HTML, CSS, fonts) -----
 datas = [
@@ -110,6 +111,10 @@ MINE = "windows" if WINDOWS else "macos" if sys.platform == "darwin" else "linux
 a.datas = [entry for entry in a.datas
            if not Path(entry[0]).name.startswith("selenium-manager")
            or Path(entry[0]).parent.name == "common" or Path(entry[0]).parent.name.startswith(MINE)]
+# The licences of everything others made that is in here (설정 > 업데이트 shows them).
+notice = Path(workpath) / "licenses.txt"
+notice.write_text(licenses.collect(entry[0] for entry in [*a.pure, *a.binaries, *a.datas]), encoding="utf-8")
+a.datas.append(("licenses.txt", str(notice), "DATA"))
 pyz = PYZ(a.pure)
 
 icon = ROOT / "app" / "static" / "img" / "thebell.ico"

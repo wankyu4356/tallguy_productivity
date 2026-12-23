@@ -390,8 +390,12 @@ Claude 모델은 버전마다 이름이 따로 있고, 옛 버전은 예고된 �
 Windows의 '애니메이션 효과 끄기'(움직임 줄이기)를 켜 두면 화면 효과와 Clawd의 움직임이 모두 멈춥니다.
 
 글꼴: [Galmuri](https://github.com/quiple/galmuri) © Lee Minseo — SIL Open Font License 1.1
-(`app/static/fonts/galmuri/OFL.md`), 보고서 대체 세리프 [Newsreader](https://github.com/productiontype/Newsreader) © Production Type — SIL Open Font License 1.1
+(`app/static/fonts/galmuri/OFL.md`), 보고서 본문 [나눔글꼴](https://hangeul.naver.com) © NAVER — SIL Open Font License 1.1
+(`app/static/fonts/OFL-Nanum.txt`), 보고서 대체 세리프 [Newsreader](https://github.com/productiontype/Newsreader) © Production Type — SIL Open Font License 1.1
 (`app/static/fonts/serif/OFL-Newsreader.txt`)
+
+설치 파일에 함께 들어가는 오픈소스 프로그램과 글꼴의 라이선스 전문은 빌드할 때 `tools/licenses.py`가 모아 넣습니다.
+앱에서는 **설정 → 업데이트 → 오픈소스 라이선스**에서 볼 수 있습니다.
 
 ---
 

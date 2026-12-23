@@ -22,7 +22,7 @@ from app.config import DEFAULT_CLAUDE_MODEL, reload_settings, settings
 from app.services import claude_models, cost_estimate, device_key, folder_picker, sections, taxonomy
 from app.utils import updater
 from app.utils.logging import get_logger
-from app.utils.paths import app_dir, env_file
+from app.utils.paths import app_dir, env_file, licenses_file
 from app.utils.templating import create_templates
 
 logger = get_logger(__name__)
@@ -181,6 +181,7 @@ def _page_context() -> dict:
         "section_groups": sections.overview(),
         "is_windows": sys.platform == "win32",
         "release_page": updater.PAGE,
+        "has_licenses": licenses_file().is_file(),
         "env_path": str(env_file()),
         "app_dir": str(app_dir()),
     }
