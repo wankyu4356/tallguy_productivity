@@ -157,7 +157,7 @@ const UI = (() => {
    Long waits (crawling ~3분, 본문 수집 ~5분+) are the worst part of this tool.
    A real progress bar driven by the server's own counts, a remaining-time
    estimate, tab-title progress, a notification when it finishes — and Clawd
-   carrying whatever the current step is working on.
+   doing what the current step is about (reading, choosing, packing...).
    ========================================================================== */
 const WaitUX = (() => {
     let active = false;
@@ -187,9 +187,9 @@ const WaitUX = (() => {
         finalize:['PDF를 하나로 합치고 목차를 만드는 중이에요.',
                   '거의 다 됐어요.'],
     };
-    // What Clawd carries, and what he says, at each step.
-    const PROPS = { browser: 'pencil', login: 'paper', crawl: 'paper', detail: 'lens',
-                    recommend: 'lens', fetch: 'paper', classify: 'pencil', finalize: 'box' };
+    // What Clawd is busy with, and what he says, at each step.
+    const STAGES = { browser: 'start', login: 'login', crawl: 'crawl', detail: 'crawl',
+                     recommend: 'recommend', fetch: 'fetch', classify: 'classify', finalize: 'build' };
     const LINES = {
         browser: '브라우저를 깨우는 중이에요!', login: '더벨에 로그인할게요.',
         crawl: '기사 모으러 출발!', detail: '날짜랑 요약을 채워요.',
@@ -281,7 +281,7 @@ const WaitUX = (() => {
         clearInterval(tickTimer);
         tickTimer = setInterval(tick, 1000);
         window.addEventListener('beforeunload', guard);
-        clawdSay('work', { prop: 'paper', text: label || '시작할게요!' });
+        clawdSay('work', { stage: 'start', text: label || '시작할게요!' });
     }
 
     function onState(state) {
@@ -290,8 +290,10 @@ const WaitUX = (() => {
             phase = state.phase;
             phaseStart = Date.now();
             rotateTips();
-            clawdSay('work', { prop: PROPS[phase] || 'paper', text: LINES[phase] });
+            clawdSay('work', { stage: STAGES[phase] || 'crawl', text: LINES[phase],
+                               detail: state.detail, percent: state.percent });
         }
+        clawdSay('progress', { detail: state.detail, percent: state.percent });
         lastState = state;
 
         const label = el('wait-label');

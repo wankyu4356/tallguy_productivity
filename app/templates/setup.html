@@ -53,7 +53,7 @@
 
     <div class="setup-grid">
         <aside class="guide" aria-label="안내">
-            <div class="clawd-stage" data-clawd="idle" data-clawd-scale="4" data-clawd-primary data-clawd-x="0.5"
+            <div class="clawd-stage" data-clawd="idle" data-clawd-page="setup" data-clawd-scale="4" data-clawd-primary data-clawd-x="0.5"
                  data-clawd-tips="천천히 하셔도 돼요. 저는 기다리는 거 잘해요!|키나 비밀번호는 이 PC에만 저장돼요.|막히면 저를 불러 주세요. 폴짝!"></div>
             <div class="guide-box">
                 <span class="guide-name">CLAWD</span>
@@ -397,6 +397,29 @@
                     </div>
                     <label class="switch"><input type="checkbox" id="autostart-toggle" aria-labelledby="autostart-name"{% if not is_windows %} disabled{% endif %}></label>
                 </div>
+                <div class="setting-row" id="desk-row" style="box-shadow: none;">
+                    <div class="setting-main">
+                        <div class="setting-name" id="desk-name">바탕화면 Clawd</div>
+                        <div class="setting-desc" id="desk-desc">{% if is_windows %}클리핑하는 동안 바탕화면에 나와 돌아다니다가, 다 되면 뿅 하고 사라져요. 끌면 옮겨지고, 오른쪽 클릭으로 같이 놀 수 있어요.{% else %}Windows에서만 쓸 수 있어요.{% endif %}</div>
+                    </div>
+                    <label class="switch"><input type="checkbox" id="desk-toggle" aria-labelledby="desk-name" aria-describedby="desk-desc"{% if clawd().desktop %} checked{% endif %} disabled></label>
+                </div>
+                <div class="desk-more" id="desk-more" hidden>
+                    <span class="desk-look"><canvas id="desk-look" width="24" height="21" aria-hidden="true"></canvas></span>
+                    <div class="desk-picks">
+                        <div class="seg" role="radiogroup" aria-label="바탕화면 Clawd 크기">
+                            <label><input type="radio" name="desk-size" value="s"><span>작게</span></label>
+                            <label><input type="radio" name="desk-size" value="m"><span>보통</span></label>
+                            <label><input type="radio" name="desk-size" value="l"><span>크게</span></label>
+                        </div>
+                        <div class="seg" role="radiogroup" aria-label="Clawd 말수">
+                            <label><input type="radio" name="desk-quiet" value=""><span>조잘조잘</span></label>
+                            <label><input type="radio" name="desk-quiet" value="1"><span>조용히</span></label>
+                        </div>
+                    </div>
+                    <button type="button" class="btn btn-sm" id="btn-desk">지금 불러내기</button>
+                    <div class="result-line" id="desk-msg" role="status"></div>
+                </div>
 
                 <div class="setting-row setting-row--wrap">
                     <div class="setting-main">
@@ -604,7 +627,7 @@
         guide(p.dataset.say || '');
         if (n === 3) loadDeviceStatus();
         if (n === 4) loadWatchlist();
-        if (n === 6) loadToggles();
+        if (n === 6) { loadToggles(); loadDesk(); }
         if (n === LAST) { buildSummary(); clawdSay('cheer', { big: true, text: '준비 끝! 최고예요!' }); }
         else clawdSay('hop');
         if (focus) {
@@ -1258,6 +1281,60 @@
         } catch (_) { togglesLoaded = false; /* leave the switches as they are */ }
     }
 
+    /* Clawd on the desktop: what is chosen here counts at once, for him too. */
+    const deskToggle = document.getElementById('desk-toggle'), deskButton = document.getElementById('btn-desk');
+    const deskMsg = document.getElementById('desk-msg'), LOOKS = { s: 2, m: 3, l: 4 };
+    let desk = null;
+    function paintDesk(d) {
+        desk = d;
+        deskToggle.checked = d.desktop;
+        deskToggle.disabled = !d.possible;
+        document.getElementById('desk-more').hidden = !d.possible;
+        document.querySelectorAll('input[name="desk-size"]').forEach(r => { r.checked = r.value === d.size; });
+        document.querySelectorAll('input[name="desk-quiet"]').forEach(r => { r.checked = !!r.value === d.quiet; });
+        const look = document.getElementById('desk-look');
+        look.style.width = 24 * LOOKS[d.size] + 'px';
+        if (window.Clawd) Clawd.paint(look, { eyes: d.quiet ? 'closed' : 'happy', arms: d.quiet ? 'down' : 'wave2', hat: d.hat, wear: d.wear });
+        deskButton.textContent = d.out ? '들여보내기' : '지금 불러내기';
+    }
+    async function loadDesk() {
+        try { paintDesk(await fetch('/api/clawd').then(r => r.json())); } catch (_) { /* leave it as it is */ }
+    }
+    async function changeDesk(change) {
+        deskMsg.textContent = '';
+        try {
+            paintDesk(await post('/api/clawd', change));
+            if (window.Clawd && 'quiet' in change) Clawd.change({ quiet: change.quiet });
+        } catch (e) {
+            paintDesk(desk);
+            deskMsg.className = 'result-line is-err';
+            deskMsg.textContent = e.message;
+        }
+    }
+    deskToggle.addEventListener('change', () => {
+        changeDesk({ desktop: deskToggle.checked });
+        clawdSay(deskToggle.checked ? 'cheer' : 'wave', { text: deskToggle.checked ? '바탕화면에서 만나요!' : '그럼 여기 있을게요.' });
+    });
+    document.querySelectorAll('input[name="desk-size"]').forEach(r => r.addEventListener('change', () => changeDesk({ size: r.value })));
+    document.querySelectorAll('input[name="desk-quiet"]').forEach(r => r.addEventListener('change', () => changeDesk({ quiet: !!r.value })));
+    deskButton.addEventListener('click', async () => {
+        const home = desk.out;
+        busy(deskButton, true);
+        deskMsg.className = 'result-line';
+        deskMsg.textContent = '';
+        try {
+            const d = await post('/api/clawd/call', { home });
+            deskMsg.classList.add('is-ok');
+            deskMsg.textContent = home ? '들어왔어요.' : '바탕화면 오른쪽 아래를 봐 주세요!';
+            busy(deskButton, false);
+            paintDesk(d);
+        } catch (e) {
+            busy(deskButton, false);
+            deskMsg.classList.add('is-err');
+            deskMsg.textContent = e.message;
+        }
+    });
+
     async function applySchedule(on) {
         const t = timeInput.value;
         if (on && !TIME_RE.test(t)) throw new Error('시각을 HH:MM 형식으로 넣어 주세요 (예: 10:10).');
@@ -1560,6 +1637,7 @@
         loadDeviceStatus();
         loadWatchlist();
         loadToggles();
+        loadDesk();
     }
 })();
 </script>

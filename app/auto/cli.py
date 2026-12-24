@@ -98,7 +98,10 @@ def main(argv: list[str]) -> int:
     if args.date_from and args.date_to:
         opts.date_from = datetime.fromisoformat(args.date_from).replace(tzinfo=KST)
         opts.date_to = datetime.fromisoformat(args.date_to).replace(tzinfo=KST)
+    him = _clawd()
     result = asyncio.run(runner.run(opts))
+    if him:
+        him.finish()
     print(f"\n결과: {result.status}" + (f" — {' / '.join(result.reasons)}" if result.reasons else ""))
     for w in result.warnings:
         print(f"  주의: {w}")
@@ -130,6 +133,19 @@ def _switch_schedule(args: argparse.Namespace) -> int:
         print(f"[주의] 작업 스케줄러를 쓸 수 없습니다: {st['error']}")
         print("       대신 앱이 트레이에서 직접 시각을 지킵니다. Windows를 시작할 때 앱도 함께 켜지게 했습니다.")
     return 0
+
+
+def _clawd():
+    """Clawd on the desktop while it runs. The tray app sees to that when it
+    is open; otherwise this run does. Never worth a failed run."""
+    try:
+        from app.clawd import companion
+        from app.utils import instance
+        if companion.possible() and not instance.running_url():
+            return companion.begin()
+    except Exception as e:
+        print(f"Clawd는 이번에 쉬어요: {e}")
+    return None
 
 
 def _show_in_tray() -> None:

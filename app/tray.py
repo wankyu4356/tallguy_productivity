@@ -177,6 +177,12 @@ class Tray:
             P.MenuItem("앱 폴더 열기", self._open_app_dir),
             P.MenuItem("로그 폴더 열기", self._open_logs),
         ]
+        from app.clawd import companion
+        if companion.possible():
+            items += [P.Menu.SEPARATOR,
+                      P.MenuItem(lambda item: "Clawd 들여보내기" if self._clawd_out() else "Clawd 불러내기", self._call_clawd),
+                      P.MenuItem("일할 때 바탕화면에 나오기", self._toggle_clawd,
+                                 checked=lambda item: clawd_prefs()["desktop"])]
         if autostart.available():
             items += [P.Menu.SEPARATOR,
                       P.MenuItem("Windows 시작 시 자동 실행", self._toggle_autostart,
@@ -201,6 +207,29 @@ class Tray:
     def _open_logs(self) -> None:
         from app.config import settings
         _open_path(settings.LOG_DIR)
+
+    # Clawd on the desktop (app/clawd/)
+    @staticmethod
+    def _clawd_out() -> bool:
+        from app.clawd import companion
+        return companion.is_out()
+
+    def _call_clawd(self) -> None:
+        from app.clawd import companion
+        him = companion.current()
+        if him is None:
+            return
+        if him.out():
+            him.send_home()
+        elif not him.call():
+            self.notify("Clawd가 나오지 못했어요", "잠시 뒤에 다시 불러 주세요.")
+
+    def _toggle_clawd(self) -> None:
+        from app.clawd import companion, prefs
+        prefs.save(desktop=not clawd_prefs()["desktop"])
+        if companion.current():
+            companion.current().changed()
+        self.icon.update_menu()
 
     def _toggle_autostart(self) -> None:
         from app.utils import autostart
@@ -350,6 +379,11 @@ class Tray:
                 self.poll(tick)
             except Exception as e:
                 logger.debug(f"트레이 상태 갱신 실패: {e}")
+
+
+def clawd_prefs() -> dict:
+    from app.clawd import prefs
+    return prefs.load()
 
 
 def _app_sessions() -> dict:
